@@ -13,6 +13,12 @@ ignore = [
   # binding generator, run at build time). Not linked into the daemon, CLI or phone library.
   # Latest uniffi (0.32.2) and askama (0.16.1) still use it. Re-check when uniffi updates.
   { id = "RUSTSEC-2026-0374", reason = "unmaintained, build-time binding generator only, via uniffi_bindgen" },
+  # `chrono`: unmaintained (informational, no vulnerability named). Windows builds only:
+  # iroh -> netwatch -> wmi (whose default feature is chrono). netwatch's one WMI query reads a
+  # string field (Win32_IP4RouteTable.Name), no dates, so chrono's code isn't used in practice.
+  # Proper fix is upstream (netwatch: wmi with default-features = false); no fork (owner,
+  # 2026-11-20). RECHECK by 2027-02-20 or when iroh updates, whichever comes first.
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained, Windows-only via iroh->netwatch->wmi, date code unused; recheck 2027-02-20" },
 ]
 
 [licenses]
