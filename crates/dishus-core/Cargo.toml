@@ -40,6 +40,10 @@ jni = "0.21"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 
+# desktop_client's latency numbers (CLOCK_MONOTONIC); already in the tree via the daemon.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["time"] }
+
 [[example]]
 name = "desktop_client"
 

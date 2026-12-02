@@ -1,9 +1,11 @@
 //! Adaptive bitrate / fps controller. Pure logic, driven by a 500 ms tick.
 //!
-//! Signals of congestion: the sender had to drop frames (too many unacknowledged frames in
-//! flight) or a frame stream stalled past its deadline. Back off multiplicatively, probe up
-//! slowly. In adaptive-fps mode, start at 30 fps and go to 60 only after a sustained clean
-//! period at a decent bitrate; fall back to 30 at the first sign of trouble.
+//! Signals of congestion: the sender's queue went over its byte budget, it had to drop frames,
+//! a frame stalled past its deadline, or QUIC saw loss or a rising RTT. Then fps comes down
+//! first (adaptive mode: 60 -> 30), and the bitrate goes to what the link really delivered
+//! (when our queue shows the link was the limit) or down by a fixed step. Clean ticks probe up
+//! again: quickly when far below the rate where trouble last started, slowly near it. The
+//! picture size is the last resort, see `crate::pacing::ResLadder`.
 
 use std::collections::VecDeque;
 
@@ -23,6 +25,10 @@ const RTT_WINDOW: usize = 10;
 const RTT_RISE_MS: u32 = 40;
 /// Packet loss counts as congestion from this many packets in a tick and over 2 % of those sent.
 const LOSS_MIN_PACKETS: u64 = 3;
+/// Ticks of delivered bytes used to estimate the link's rate (2 s).
+const DELIVERED_WINDOW: usize = 4;
+/// Clean ticks after which the rate where trouble started is forgotten (10 s).
+const TROUBLE_MEMORY_TICKS: u32 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bounds {
@@ -48,17 +54,24 @@ pub fn bounds(q: Quality, ceiling: u32) -> Bounds {
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TickStats {
+    /// Frames dropped because the queue was over its hard budget (each one costs a keyframe).
     pub dropped: u32,
     pub stalled: u32,
-    pub peak_inflight: usize,
+    /// Frames not sent while waiting for a keyframe (stats log only).
+    pub skipped: u32,
+    /// The queue went over its soft budget during the tick.
+    pub over_budget: bool,
+    /// Largest queue (bytes sent, not yet acknowledged) seen during the tick, and the budgets.
+    pub queue_peak: u64,
+    pub queue_soft: u64,
+    /// Bytes of frames the phone acknowledged during the tick.
+    pub delivered_bytes: u64,
     /// Frames handed to the network (for the stats log; not a congestion signal).
     pub sent: u32,
     /// Bytes of those frames (stats log only).
     pub bytes: u64,
     pub keys_sent: u32,
     pub key_requests: u32,
-    /// The sender's current in-flight limit (0 = unknown: use the LAN default of 4).
-    pub inflight_limit: usize,
     /// Selected path's RTT (0 = unknown), QUIC packets sent and lost (MTU probes excluded).
     pub rtt_ms: u32,
     pub sent_packets: u64,
@@ -82,6 +95,10 @@ pub struct Abr {
     rtts: VecDeque<u32>,
     /// The last tick saw congestion (for [`Abr::pressure`]).
     congested: bool,
+    /// Delivered bytes of the last few ticks, with whether the queue was backed up then.
+    delivered: VecDeque<(u64, bool)>,
+    /// Bitrate at which the last congestion started; probing slows down near it.
+    trouble_at: Option<u32>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,7 +120,30 @@ impl Abr {
             up_after: UP_AFTER_MIN,
             rtts: VecDeque::with_capacity(RTT_WINDOW),
             congested: false,
+            delivered: VecDeque::with_capacity(DELIVERED_WINDOW),
+            trouble_at: None,
         }
+    }
+
+    /// The last tick saw congestion.
+    pub fn congested(&self) -> bool {
+        self.congested
+    }
+
+    /// fps is as low as this controller takes it (or the phone fixed it).
+    pub fn fps_lowered(&self) -> bool {
+        !self.adaptive_fps || self.fps <= 30
+    }
+
+    /// What the link delivered (kbit/s) over the last ticks, if the queue was backed up during
+    /// all of them (otherwise it only shows what we had to send).
+    fn link_rate(&self) -> Option<u32> {
+        if self.delivered.len() < 2 || !self.delivered.iter().all(|(_, backed)| *backed) {
+            return None;
+        }
+        let bytes: u64 = self.delivered.iter().map(|(b, _)| b).sum();
+        let ms = self.delivered.len() as u64 * TICK_MS;
+        u32::try_from(bytes * 8 / ms).ok()
     }
 
     /// How the link looked at the last tick, for the audio sender.
@@ -118,15 +158,17 @@ impl Abr {
 
     pub fn tick(&mut self, s: TickStats) -> Change {
         let (old_br, old_fps) = (self.bitrate, self.fps);
-        // Queueing builds up before frames get dropped: near the in-flight limit is congestion.
-        let near_limit = s.inflight_limit.max(4) - 1;
-        let congested = s.dropped > 0
-            || s.stalled > 0
-            || s.peak_inflight >= near_limit
-            || self.link_congested(&s);
+        let backed_up = s.over_budget || s.dropped > 0 || s.stalled > 0;
+        let congested = backed_up || self.link_congested(&s);
         self.congested = congested;
+        if self.delivered.len() == DELIVERED_WINDOW {
+            self.delivered.pop_front();
+        }
+        self.delivered.push_back((s.delivered_bytes, backed_up));
         if congested {
+            let mut fps_cut = false;
             if self.adaptive_fps && self.fps == 60 {
+                fps_cut = true;
                 self.fps = 30;
                 // A long clean stretch at 60 first: an isolated hiccup, keep the short wait.
                 self.up_after = if self.good_ticks >= self.up_after + STABLE_AT_60 {
@@ -135,12 +177,36 @@ impl Abr {
                     (self.up_after * 2).min(UP_AFTER_MAX)
                 };
             }
+            // Remember where trouble started, not every step down from there.
+            if self.good_ticks > 0 || self.trouble_at.is_none() {
+                self.trouble_at = Some(self.bitrate);
+            }
             self.good_ticks = 0;
-            self.bitrate = ((self.bitrate as u64 * 7 / 10) as u32).max(self.b.min);
+            let br = u64::from(self.bitrate);
+            let next = match self.link_rate() {
+                // Already below what the link delivers: the queue is draining, hold.
+                Some(link) if br * 10 <= u64::from(link) * 9 => br,
+                // The link was the limit: aim a bit below what it delivered, at most halving.
+                Some(link) => (u64::from(link) * 85 / 100).clamp(br / 2, br * 9 / 10),
+                // Fewer frames already lower the rate: a gentle step.
+                None if fps_cut => br * 9 / 10,
+                None => br * 7 / 10,
+            };
+            self.bitrate = (next as u32).max(self.b.min);
         } else {
             self.good_ticks = self.good_ticks.saturating_add(1);
-            if self.good_ticks.is_multiple_of(4) {
-                self.bitrate = ((self.bitrate as u64 * 115 / 100) as u32).min(self.b.max);
+            // Probe up once a second: +15 % while well below the rate where trouble last
+            // started, +4 % from 90 % of it on (hysteresis: the rate that just failed is
+            // approached slowly). After 10 s clean the link may have changed: forget it.
+            if self.good_ticks >= TROUBLE_MEMORY_TICKS {
+                self.trouble_at = None;
+            }
+            if self.good_ticks >= 2 && self.good_ticks.is_multiple_of(2) {
+                let careful = self
+                    .trouble_at
+                    .is_some_and(|t| u64::from(self.bitrate) * 10 >= u64::from(t) * 9);
+                let step = if careful { 104 } else { 115 };
+                self.bitrate = ((self.bitrate as u64 * step / 100) as u32).min(self.b.max);
             }
             if self.adaptive_fps
                 && self.fps < 60
@@ -254,17 +320,14 @@ mod tests {
 
     #[test]
     fn backs_off_on_packet_loss() {
-        let mut a = Abr::new(bounds(Quality::Medium, 20_000), 0);
-        assert_eq!(
-            a.tick(net(40, 1000, 2)).bitrate,
-            None,
-            "2 lost packets: noise"
-        );
-        assert_eq!(
-            a.tick(net(40, 1000, 15)).bitrate,
-            None,
-            "1.5 %: below threshold"
-        );
+        let fresh = || Abr::new(bounds(Quality::Medium, 20_000), 0);
+        let mut a = fresh();
+        a.tick(net(40, 1000, 2));
+        assert!(!a.congested(), "2 lost packets: noise");
+        let mut a = fresh();
+        a.tick(net(40, 1000, 15));
+        assert!(!a.congested(), "1.5 %: below threshold");
+        let mut a = fresh();
         assert_eq!(
             a.tick(net(40, 1000, 30)).bitrate,
             Some(2_800),
@@ -345,5 +408,36 @@ mod tests {
         );
         let b = bounds(Quality::Low, 100);
         assert!(b.max >= b.min);
+    }
+
+    /// A 3 Mbit/s link under a 6 Mbit/s stream: the queue backs up and the controller goes to
+    /// what the link delivered, in one or two steps (not 30 % at a time down to the floor).
+    #[test]
+    fn backs_off_to_what_the_link_delivered() {
+        let mut a = Abr::new(bounds(Quality::Auto, 20_000), 0);
+        let backed = TickStats {
+            over_budget: true,
+            delivered_bytes: 3_000 * TICK_MS / 8, // 3000 kbit/s for one tick
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            a.tick(backed);
+        }
+        assert!(
+            (2_300..=2_700).contains(&a.bitrate),
+            "{} kbps after 1.5 s at a 3 Mbit/s link",
+            a.bitrate
+        );
+        // Clean again: up quickly at first, slowly near where trouble started.
+        let at = a.bitrate;
+        for _ in 0..TROUBLE_MEMORY_TICKS - 1 {
+            a.tick(TickStats::default());
+        }
+        assert!(a.bitrate > at, "probes up");
+        assert!(
+            a.bitrate < 7_000,
+            "{} kbps: near where trouble started (6000), not past it",
+            a.bitrate
+        );
     }
 }

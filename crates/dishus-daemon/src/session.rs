@@ -6,7 +6,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -29,6 +29,7 @@ use crate::{
     abr::{self, Abr, TickStats},
     audio::{self as audio_policy, AudioPolicy, Dropped, Pressure},
     backend::{CaptureSession, EncodedStream, StreamConfig, StreamControl, VideoFrame},
+    pacing::{BaseRtt, ResLadder, hard_budget, soft_budget},
     state::AppState,
 };
 
@@ -42,25 +43,9 @@ const SILENCE_CHECK: Duration = Duration::from_millis(250);
 /// in the encoder reconfigure a bitrate change causes), and then the picture froze for good.
 const KEY_REREQUEST: Duration = Duration::from_millis(250);
 
-/// Frames allowed in flight (sent, not yet fully acknowledged by the phone) before we drop.
-/// A frame is in flight for about one round trip, so the limit must grow with the RTT: a fixed 4
-/// was fine on a LAN but on mobile data (60 ms RTT, 40 fps) that is the *normal* count, and every
-/// session collapsed to the minimum bitrate and dropped frames.
-pub fn inflight_limit(rtt: Duration, fps: u8) -> usize {
-    let budget_ms = rtt.as_millis() as u64 + 100;
-    let per_rtt = (budget_ms * u64::from(fps.max(1))).div_ceil(1000) as usize;
-    (per_rtt + 2).clamp(4, 32)
-}
-
-/// Should this frame be dropped to keep latency bounded? While a keyframe is still in flight
-/// the frames queued behind it may use twice the limit: dropping them only forces another
-/// (large) keyframe, which queues the next frames again, a keyframe storm on slow links.
-fn over_limit(inflight: usize, limit: usize, key_in_flight: bool) -> bool {
-    inflight >= if key_in_flight { limit * 2 } else { limit }
-}
-
-/// Gate for "the next frame sent must be an IDR". Drops other frames meanwhile and keeps asking
-/// the encoder until a keyframe actually shows up.
+/// Gate for "the next frame sent must be an IDR". Drops other frames meanwhile and asks the
+/// encoder for one, again every [`KEY_REREQUEST`] while none shows up, but only while the queue
+/// has room: a keyframe that can't be sent is only dropped again (keyframe storm).
 #[derive(Debug)]
 struct KeyGate {
     waiting: bool,
@@ -76,24 +61,21 @@ impl KeyGate {
         }
     }
 
-    /// Start waiting; returns true if a keyframe should be requested now.
-    fn require_key(&mut self, now: Instant) -> bool {
-        if self.waiting {
-            return false; // already asked; on_frame repeats it
-        }
+    /// The reference chain broke: wait for an IDR (asked for by [`KeyGate::on_frame`]).
+    fn need(&mut self) {
         self.waiting = true;
-        self.last_request = Some(now);
-        true
     }
 
-    /// For each encoded frame: (may this frame be sent?, request a keyframe now?)
-    fn on_frame(&mut self, keyframe: bool, now: Instant) -> (bool, bool) {
+    /// For each encoded frame: (may this frame be sent?, request a keyframe now?). `room`: the
+    /// queue is under its soft budget.
+    fn on_frame(&mut self, keyframe: bool, now: Instant, room: bool) -> (bool, bool) {
         if !self.waiting || keyframe {
             return (true, false);
         }
-        let due = self
-            .last_request
-            .is_none_or(|t| now.duration_since(t) >= KEY_REREQUEST);
+        let due = room
+            && self
+                .last_request
+                .is_none_or(|t| now.duration_since(t) >= KEY_REREQUEST);
         if due {
             self.last_request = Some(now);
         }
@@ -105,8 +87,13 @@ impl KeyGate {
         self.waiting = false;
     }
 }
-/// A frame not delivered within this is reset; the next frame sent is an IDR.
-const FRAME_DEADLINE: Duration = Duration::from_millis(1000);
+
+/// A frame not delivered within this is reset (an outage, not congestion: the queue budgets
+/// keep normal queueing far below it); the next frame sent is an IDR unless a later IDR is
+/// already on its way.
+const FRAME_DEADLINE: Duration = Duration::from_millis(2000);
+/// Safety cap on frames queued at once, whatever their size.
+const MAX_QUEUED_FRAMES: usize = 120;
 
 enum VideoCmd {
     Keyframe,
@@ -146,6 +133,14 @@ fn path_counters(conn: &Connection) -> Option<(Duration, u64, u64)> {
         let lost = s.lost_packets.saturating_sub(s.lost_plpmtud_probes);
         (p.rtt(), s.sent_packets, lost)
     })
+}
+
+fn path_kind(conn: &Connection) -> &'static str {
+    match conn.paths().iter().find(|p| p.is_selected()) {
+        Some(p) if p.is_relay() => "relay",
+        Some(_) => "direct",
+        None => "no path",
+    }
 }
 
 fn path_summary(conn: &Connection) -> String {
@@ -433,63 +428,85 @@ struct FrameSender {
     seq: u64,
     monitor: u8,
     inflight: Arc<AtomicUsize>,
+    /// Bytes sent and not yet acknowledged by the phone.
+    queued: Arc<AtomicU64>,
+    /// Bytes acknowledged since the last tick.
+    delivered: Arc<AtomicU64>,
     /// Set by a stalled frame task; makes the next pushed frame wait for an IDR.
     need_key: Arc<AtomicBool>,
+    /// Sequence number of the last keyframe sent: a frame lost before it needs no new one.
+    last_key_seq: Arc<AtomicU64>,
     stalled: Arc<AtomicU32>,
-    /// Keyframes sent and not yet delivered (see [`over_limit`]).
-    keys_inflight: Arc<AtomicUsize>,
     key: KeyGate,
-    /// Current in-flight limit (see [`inflight_limit`]); updated every ABR tick.
-    max_inflight: usize,
+    /// Size of the last keyframe (the budgets keep room for one).
+    last_key_bytes: u64,
+    /// The controller's target, for the budgets (updated every tick).
+    kbps: u32,
+    base_rtt: BaseRtt,
     stats: TickStats,
 }
 
 impl FrameSender {
-    fn new(conn: Connection, monitor: u8) -> Self {
+    fn new(conn: Connection, monitor: u8, kbps: u32) -> Self {
         Self {
             conn,
             seq: 0,
             monitor,
             inflight: Arc::new(AtomicUsize::new(0)),
+            queued: Arc::new(AtomicU64::new(0)),
+            delivered: Arc::new(AtomicU64::new(0)),
             need_key: Arc::new(AtomicBool::new(false)),
+            last_key_seq: Arc::new(AtomicU64::new(0)),
             stalled: Arc::new(AtomicU32::new(0)),
-            keys_inflight: Arc::new(AtomicUsize::new(0)),
             key: KeyGate::new(Instant::now()),
-            max_inflight: 4,
+            last_key_bytes: 0,
+            kbps,
+            base_rtt: BaseRtt::default(),
             stats: TickStats::default(),
         }
+    }
+
+    fn soft(&self) -> u64 {
+        soft_budget(self.kbps, self.base_rtt.get(), self.last_key_bytes)
     }
 
     fn take_stats(&mut self) -> TickStats {
         let mut s = std::mem::take(&mut self.stats);
         s.stalled = self.stalled.swap(0, Ordering::Relaxed);
-        s.inflight_limit = self.max_inflight;
-        s.peak_inflight = s.peak_inflight.max(self.inflight.load(Ordering::Relaxed));
+        s.delivered_bytes = self.delivered.swap(0, Ordering::Relaxed);
+        let q = self.queued.load(Ordering::Relaxed);
+        s.queue_peak = s.queue_peak.max(q);
+        s.queue_soft = self.soft();
+        s.over_budget |= q > s.queue_soft;
         s
     }
 
     fn push(&mut self, f: VideoFrame, ctl: &dyn StreamControl) {
         let now = Instant::now();
-        if self.need_key.swap(false, Ordering::AcqRel) && self.key.require_key(now) {
-            ctl.force_keyframe();
+        if self.need_key.swap(false, Ordering::AcqRel) {
+            self.key.need();
         }
-        let (send, ask) = self.key.on_frame(f.keyframe, now);
+        let queued = self.queued.load(Ordering::Acquire);
+        self.stats.queue_peak = self.stats.queue_peak.max(queued);
+        let soft = self.soft();
+        if queued > soft {
+            self.stats.over_budget = true;
+        }
+        let (send, ask) = self.key.on_frame(f.keyframe, now, queued <= soft);
         if ask {
             self.stats.key_requests += 1;
             ctl.force_keyframe();
         }
         if !send {
-            self.stats.dropped += 1;
+            self.stats.skipped += 1;
             return;
         }
-        let inflight = self.inflight.load(Ordering::Acquire);
-        self.stats.peak_inflight = self.stats.peak_inflight.max(inflight);
-        let key_in_flight = self.keys_inflight.load(Ordering::Acquire) > 0;
-        if over_limit(inflight, self.max_inflight, key_in_flight) {
+        let len = f.data.len() as u64;
+        // A keyframe always fits an empty queue, whatever its size.
+        let too_much = queued > 0 && queued + len > hard_budget(self.kbps, self.last_key_bytes);
+        if too_much || self.inflight.load(Ordering::Acquire) >= MAX_QUEUED_FRAMES {
             self.stats.dropped += 1;
-            if self.key.require_key(now) {
-                ctl.force_keyframe();
-            }
+            self.key.need();
             return;
         }
         self.key.satisfied();
@@ -498,29 +515,39 @@ impl FrameSender {
             self.stats.age_max_us = self.stats.age_max_us.max(age);
         }
         self.stats.sent += 1;
-        self.stats.bytes += f.data.len() as u64;
+        self.stats.bytes += len;
         self.stats.keys_sent += u32::from(f.keyframe);
         self.seq += 1;
+        let seq = self.seq;
+        if f.keyframe {
+            self.last_key_bytes = len;
+            self.last_key_seq.store(seq, Ordering::Release);
+        }
         let header = VideoHeader {
-            seq: self.seq,
+            seq,
             pts_us: f.pts_us,
             flags: if f.keyframe { FLAG_KEYFRAME } else { 0 },
             monitor: self.monitor,
         };
         self.inflight.fetch_add(1, Ordering::AcqRel);
-        let keyframe = f.keyframe;
-        if keyframe {
-            self.keys_inflight.fetch_add(1, Ordering::AcqRel);
-        }
+        self.queued.fetch_add(len, Ordering::AcqRel);
         let conn = self.conn.clone();
         let inflight = self.inflight.clone();
-        let keys_inflight = self.keys_inflight.clone();
+        let queued = self.queued.clone();
+        let delivered = self.delivered.clone();
         let need_key = self.need_key.clone();
+        let last_key_seq = self.last_key_seq.clone();
         let stalled = self.stalled.clone();
         // Newer frames first when the link is congested? No: P-frames depend on their
         // predecessors, so older frames keep priority (higher number = higher priority).
-        let prio = -((self.seq % (i32::MAX as u64)) as i32);
+        let prio = -((seq % (i32::MAX as u64)) as i32);
         tokio::spawn(async move {
+            // The chain breaks here unless an IDR sent after this frame repairs it.
+            let broken = || {
+                if last_key_seq.load(Ordering::Acquire) <= seq {
+                    need_key.store(true, Ordering::Release);
+                }
+            };
             let res: Result<()> = async {
                 let mut s = conn.open_uni().await?;
                 let _ = s.set_priority(prio);
@@ -533,11 +560,16 @@ impl FrameSender {
                 })
                 .await;
                 match sent {
-                    Ok(r) => r,
+                    Ok(r) => {
+                        if r.is_ok() {
+                            delivered.fetch_add(len, Ordering::Relaxed);
+                        }
+                        r
+                    }
                     Err(_) => {
                         let _ = s.reset(1u32.into());
                         stalled.fetch_add(1, Ordering::Relaxed);
-                        need_key.store(true, Ordering::Release);
+                        broken();
                         Ok(())
                     }
                 }
@@ -545,12 +577,10 @@ impl FrameSender {
             .await;
             if let Err(e) = res {
                 tracing::trace!("frame send: {e:#}");
-                need_key.store(true, Ordering::Release);
+                broken();
             }
             inflight.fetch_sub(1, Ordering::AcqRel);
-            if keyframe {
-                keys_inflight.fetch_sub(1, Ordering::AcqRel);
-            }
+            queued.fetch_sub(len, Ordering::AcqRel);
         });
     }
 }
@@ -725,6 +755,10 @@ async fn video_task(
     ceiling_kbps: u32,
     pressure: Arc<AtomicU8>,
 ) {
+    // The resolution ladder and the controller survive a restart the ladder itself asks for;
+    // the phone asking for another stream starts both fresh.
+    let mut ladder: Option<ResLadder> = None;
+    let mut carry: Option<(Abr, FrameSender)> = None;
     'restart: loop {
         let monitors = capture.monitors();
         if monitors.is_empty() {
@@ -733,12 +767,22 @@ async fn video_task(
         if usize::from(params.monitor) >= monitors.len() {
             params.monitor = 0;
         }
-        let mut abr = Abr::new(abr::bounds(params.quality, ceiling_kbps), params.fps);
+        let (mut abr, kept) = match carry.take() {
+            Some((a, s)) => (a, Some(s)),
+            None => (
+                Abr::new(abr::bounds(params.quality, ceiling_kbps), params.fps),
+                None,
+            ),
+        };
+        let max_height = match ladder.as_ref().and_then(ResLadder::cap) {
+            Some(cap) if params.max_height == 0 || cap < params.max_height => cap,
+            _ => params.max_height,
+        };
         let cfg = StreamConfig {
             monitor: params.monitor,
             fps: abr.fps,
             bitrate_kbps: abr.bitrate,
-            max_height: params.max_height,
+            max_height,
         };
         let mut stream: EncodedStream = match capture.start_stream(cfg).await {
             Ok(s) => s,
@@ -756,6 +800,7 @@ async fn video_task(
                         None => return,
                         Some(VideoCmd::SetStream(p)) => {
                             params = p;
+                            ladder = None;
                             continue 'restart;
                         }
                         Some(VideoCmd::Keyframe) => {}
@@ -782,7 +827,16 @@ async fn video_task(
                 encoder: stream.encoder.clone(),
             })
             .await;
-        let mut sender = FrameSender::new(conn.clone(), params.monitor);
+        let lad = ladder.get_or_insert_with(|| ResLadder::new(stream.height));
+        // A size change keeps the sender: its queue still holds the old size's frames, and
+        // the base RTT measured now would include that queue.
+        let mut sender = match kept {
+            Some(mut s) => {
+                s.key = KeyGate::new(Instant::now());
+                s
+            }
+            None => FrameSender::new(conn.clone(), params.monitor, abr.bitrate),
+        };
         let mut tick = tokio::time::interval(Duration::from_millis(abr::TICK_MS));
         // Video health over ~5 s: INFO when frames were dropped or stalled, else DEBUG.
         let mut window = TickStats::default();
@@ -817,6 +871,7 @@ async fn video_task(
                         let retune = p.quality != params.quality || p.fps != params.fps;
                         params = p;
                         if restart {
+                            ladder = None;
                             continue 'restart;
                         }
                         if retune {
@@ -827,9 +882,11 @@ async fn video_task(
                     }
                 },
                 _ = tick.tick() => {
-                    sender.max_inflight = inflight_limit(selected_rtt(&conn), abr.fps);
+                    let now = Instant::now();
+                    sender.kbps = abr.bitrate;
                     let mut st = sender.take_stats();
                     if let Some((rtt, sent, lost)) = path_counters(&conn) {
+                        sender.base_rtt.push(now, rtt);
                         st.rtt_ms = u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX);
                         st.sent_packets = sent.saturating_sub(counted.0);
                         st.lost_packets = lost.saturating_sub(counted.1);
@@ -839,7 +896,8 @@ async fn video_task(
                     window.keys_sent += st.keys_sent;
                     window.dropped += st.dropped;
                     window.stalled += st.stalled;
-                    window.peak_inflight = window.peak_inflight.max(st.peak_inflight);
+                    window.skipped += st.skipped;
+                    window.queue_peak = window.queue_peak.max(st.queue_peak);
                     window.key_requests += st.key_requests;
                     window_ticks += 1;
                     second.sent += st.sent;
@@ -847,7 +905,9 @@ async fn video_task(
                     second.keys_sent += st.keys_sent;
                     second.dropped += st.dropped;
                     second.stalled += st.stalled;
-                    second.peak_inflight = second.peak_inflight.max(st.peak_inflight);
+                    second.skipped += st.skipped;
+                    second.queue_peak = second.queue_peak.max(st.queue_peak);
+                    second.delivered_bytes += st.delivered_bytes;
                     second.sent_packets += st.sent_packets;
                     second.lost_packets += st.lost_packets;
                     second.age_sum_us += st.age_sum_us;
@@ -856,19 +916,25 @@ async fn video_task(
                     if second_ticks * abr::TICK_MS as u32 >= 1000 {
                         let s = std::mem::take(&mut second);
                         tracing::debug!(
-                            "video 1s: target {} kbps {} fps, sent {} kbps {} frames ({} key), \
-                             {} dropped, {} stalled, in flight {}/{}, rtt {} ms, \
+                            "video 1s: target {} kbps {} fps {}p, sent {} kbps {} frames ({} key), \
+                             delivered {} kbps, {} dropped, {} skipped, {} stalled, \
+                             queue {}/{} KB, rtt {} ms (base {}), {}, \
                              lost {}/{} packets, capture to send avg {} max {} ms",
                             abr.bitrate,
                             abr.fps,
+                            lad.height(),
                             s.bytes * 8 / (u64::from(second_ticks) * abr::TICK_MS), // bits per ms = kbit/s
                             s.sent,
                             s.keys_sent,
+                            s.delivered_bytes * 8 / (u64::from(second_ticks) * abr::TICK_MS),
                             s.dropped,
+                            s.skipped,
                             s.stalled,
-                            s.peak_inflight,
-                            sender.max_inflight,
+                            s.queue_peak / 1000,
+                            st.queue_soft / 1000,
                             selected_rtt(&conn).as_millis(),
+                            sender.base_rtt.get().as_millis(),
+                            path_kind(&conn),
                             s.lost_packets,
                             s.sent_packets,
                             s.age_sum_us / u64::from(s.sent.max(1)) / 1000,
@@ -880,17 +946,19 @@ async fn video_task(
                         let w = std::mem::take(&mut window);
                         window_ticks = 0;
                         let msg = format!(
-                            "video: {} frames sent ({} key), {} dropped, {} stalled, {} key requests, \
-                             peak in flight {}/{}, {} kbps, {} fps",
+                            "video: {} frames sent ({} key), {} dropped, {} skipped, {} stalled, \
+                             {} key requests, peak queue {} KB, {} kbps, {} fps, {}p, {}",
                             w.sent,
                             w.keys_sent,
                             w.dropped,
+                            w.skipped,
                             w.stalled,
                             w.key_requests,
-                            w.peak_inflight,
-                            sender.max_inflight,
+                            w.queue_peak / 1000,
                             abr.bitrate,
-                            abr.fps
+                            abr.fps,
+                            lad.height(),
+                            path_kind(&conn)
                         );
                         if w.dropped > 0 || w.stalled > 0 {
                             tracing::info!("{msg}");
@@ -906,6 +974,16 @@ async fn video_task(
                     if let Some(fps) = ch.fps {
                         tracing::debug!("adaptive fps -> {fps}");
                         stream.control.set_fps(fps);
+                    }
+                    if let Some(h) = lad.tick(now, abr.bitrate, abr.congested(), abr.fps_lowered()) {
+                        tracing::info!(
+                            "picture size -> {h}p ({} kbps, {} fps, {})",
+                            abr.bitrate,
+                            abr.fps,
+                            path_kind(&conn)
+                        );
+                        carry = Some((abr, sender));
+                        continue 'restart;
                     }
                 }
             }
@@ -932,45 +1010,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frames_behind_a_keyframe_get_twice_the_limit() {
-        assert!(!over_limit(6, 7, false));
-        assert!(over_limit(7, 7, false));
-        assert!(!over_limit(13, 7, true), "queued behind a keyframe: keep");
-        assert!(over_limit(14, 7, true), "still bounded");
-    }
-
-    #[test]
-    fn inflight_limit_grows_with_rtt() {
-        let ms = Duration::from_millis;
-        assert_eq!(inflight_limit(ms(3), 30), 6); // LAN
-        assert_eq!(inflight_limit(ms(60), 40), 9); // mobile data, measured on a phone
-        assert_eq!(inflight_limit(ms(300), 60), 26); // far relay
-        assert_eq!(inflight_limit(ms(5000), 60), 32); // capped
-        assert_eq!(inflight_limit(ms(0), 1), 4); // floor
-    }
-
-    #[test]
     fn key_gate_rerequests_until_a_keyframe_arrives() {
         let t0 = Instant::now();
         let at = |ms| t0 + Duration::from_millis(ms);
         let mut g = KeyGate::new(t0);
         // fresh stream: drops non-key frames, re-asks every KEY_REREQUEST
-        assert_eq!(g.on_frame(false, at(10)), (false, false));
+        assert_eq!(g.on_frame(false, at(10), true), (false, false));
         assert_eq!(
-            g.on_frame(false, at(260)),
+            g.on_frame(false, at(260), true),
             (false, true),
             "first request was lost"
         );
-        assert_eq!(g.on_frame(false, at(300)), (false, false));
-        assert_eq!(g.on_frame(false, at(520)), (false, true), "and again");
+        assert_eq!(g.on_frame(false, at(300), true), (false, false));
+        assert_eq!(g.on_frame(false, at(520), true), (false, true), "and again");
         // the keyframe arrives and is sent
-        assert_eq!(g.on_frame(true, at(530)), (true, false));
+        assert_eq!(g.on_frame(true, at(530), true), (true, false));
         g.satisfied();
-        assert_eq!(g.on_frame(false, at(560)), (true, false));
-        // congestion: one immediate request, no duplicate while already waiting
-        assert!(g.require_key(at(600)));
-        assert!(!g.require_key(at(610)));
-        assert_eq!(g.on_frame(false, at(700)), (false, false));
-        assert_eq!(g.on_frame(false, at(860)), (false, true));
+        assert_eq!(g.on_frame(false, at(560), true), (true, false));
+        // a frame was lost: wait for a key, but don't ask while the queue is full (the
+        // keyframe would only be dropped too)
+        g.need();
+        assert_eq!(g.on_frame(false, at(900), false), (false, false));
+        assert_eq!(g.on_frame(false, at(1000), false), (false, false));
+        assert_eq!(
+            g.on_frame(false, at(1010), true),
+            (false, true),
+            "room: ask now"
+        );
+        assert_eq!(g.on_frame(false, at(1050), true), (false, false));
     }
 }

@@ -796,6 +796,7 @@ dependencies = [
  "iroh",
  "jni 0.21.1",
  "postcard",
+ "rustix",
  "serde",
  "thiserror 2.0.21",
  "tokio",

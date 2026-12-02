@@ -17,6 +17,7 @@ pub mod identity;
 pub mod ipc;
 pub mod net;
 pub mod notify;
+pub mod pacing;
 pub mod pairing;
 pub mod paths;
 pub mod session;

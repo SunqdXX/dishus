@@ -161,7 +161,11 @@ fn source_desc(src: &Source, p: &Params) -> Result<String> {
             "ximagesrc use-damage=false show-pointer={} do-timestamp=true ! video/x-raw,framerate=60/1",
             p.show_cursor
         ),
-        Source::Test => "videotestsrc is-live=true pattern=ball ! video/x-raw,width=1920,height=1080,framerate=60/1".into(),
+        // DISHUS_TEST_SOURCE_DESC (tests only, with DISHUS_TEST_SOURCE=1): another gst-launch
+        // source, e.g. a busy 1440p desktop for the quality lab.
+        Source::Test => std::env::var("DISHUS_TEST_SOURCE_DESC").unwrap_or_else(|_| {
+            "videotestsrc is-live=true pattern=ball ! video/x-raw,width=1920,height=1080,framerate=60/1".into()
+        }),
     })
 }
 
