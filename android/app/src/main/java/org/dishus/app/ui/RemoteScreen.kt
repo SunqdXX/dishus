@@ -1,6 +1,20 @@
 package org.dishus.app.ui
 
+import android.app.Activity
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,12 +71,33 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
     DisposableEffect(controller) { onDispose { controller.shutdown() } }
     BackHandler { controller.releaseAll(); onExit() }
 
-    Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
-        // ---- 60 %: PC screen ----
-        Box(Modifier.fillMaxWidth().weight(0.6f)) {
+    // Landscape: immersive (system bars hidden, an edge swipe shows them for a moment), the PC
+    // screen takes the whole display and the keyboard comes and goes with the bottom handle.
+    // Rotation doesn't recreate the activity (manifest configChanges): session and stream stay.
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var keyboardInLandscape by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    DisposableEffect(landscape) {
+        val window = (view.context as? Activity)?.window
+        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (landscape) {
+            keyboardInLandscape = false
+            bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+    val showKeyboard = !landscape || keyboardInLandscape
+
+    Column(
+        Modifier.fillMaxSize().background(Color.Black)
+            .then(if (landscape) Modifier else Modifier.safeDrawingPadding()),
+    ) {
+        // ---- PC screen: 60 % in portrait, all of it in landscape unless the keyboard is up ----
+        Box(Modifier.fillMaxWidth().weight(if (showKeyboard) 0.6f else 1f)) {
             ScreenView(controller, ui.width, ui.height, app.prefs.pointerSpeed, Modifier.fillMaxSize())
             Row(
-                Modifier.align(Alignment.TopEnd).padding(6.dp)
+                Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.displayCutout).padding(6.dp)
                     .background(Color(0xAA000000), RoundedCornerShape(12.dp))
                     .padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -87,9 +122,14 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            if (landscape) {
+                KeyboardHandle(keyboardInLandscape, Modifier.align(Alignment.BottomCenter)) { keyboardInLandscape = it }
+            }
         }
         // ---- 40 %: keyboard ----
-        PcKeyboard(controller, ui.mods, app.prefs.haptics, Modifier.fillMaxWidth().weight(0.4f))
+        if (showKeyboard) {
+            PcKeyboard(controller, ui.mods, app.prefs.haptics, Modifier.fillMaxWidth().weight(0.4f))
+        }
     }
 
     ui.notice?.let { n ->
@@ -108,6 +148,29 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
         )
     }
     if (sheet) QuickSettings(app, controller, onDismiss = { sheet = false }, onDisconnect = { sheet = false; onExit() })
+}
+
+/** Small pill above the bottom edge (clear of the system's home swipe): tap toggles the
+ * keyboard, a drag up shows it, a drag down hides it. Its own gestures only, so touches on the
+ * PC screen (the mouse) can't trigger it. */
+@Composable
+private fun KeyboardHandle(shown: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) {
+    var drag by remember { mutableStateOf(0f) }
+    Box(
+        modifier.padding(bottom = 6.dp).size(width = 96.dp, height = 28.dp)
+            .clickable { onChange(!shown) }
+            .pointerInput(shown) {
+                detectVerticalDragGestures(
+                    onDragStart = { drag = 0f },
+                    onDragEnd = {
+                        if (drag < -24.dp.toPx()) onChange(true) else if (drag > 24.dp.toPx()) onChange(false)
+                    },
+                ) { _, dy -> drag += dy }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(width = 48.dp, height = 5.dp).background(Color(0x99FFFFFF), RoundedCornerShape(3.dp)))
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
