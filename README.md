@@ -119,14 +119,15 @@ Run `dishus doctor` (checks what's missing) and `dishus status`. Logs: `journalc
 ### Keyboard and mouse access
 
 On Linux DiShus types through a virtual keyboard and mouse (`/dev/uinput`), which most distros
-let only root create. Once, from the release folder:
+let only root create. Once:
 
 ```sh
-sudo install -Dm644 70-dishus-uinput.rules /etc/udev/rules.d/70-dishus-uinput.rules
-echo uinput | sudo tee /etc/modules-load.d/uinput.conf
-sudo udevadm control --reload && sudo modprobe uinput && sudo udevadm trigger
-systemctl --user restart dishus
+dishus setup-input
 ```
+
+It shows the steps (a udev rule, `uinput` in modules-load.d, a udev reload), asks, then runs
+them with `sudo` and checks the result. `dishus setup-input --print` only shows them, to run by
+hand. No restart is needed; if it says so, log out and back in.
 
 The rule gives access to whoever sits at the PC. It isn't installed automatically: on a PC shared
 by several people it lets one user type into another's session. Without it DiShus is view-only.

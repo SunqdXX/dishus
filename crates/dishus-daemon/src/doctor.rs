@@ -284,7 +284,7 @@ pub fn run() -> i32 {
     match std::fs::OpenOptions::new().write(true).open("/dev/uinput") {
         Ok(_) => println!("  ✓ /dev/uinput writable"),
         Err(e) => println!(
-            "  ✗ /dev/uinput: {e} — the phone could watch but not type; see README \"Keyboard and mouse access\""
+            "  ✗ /dev/uinput: {e} — the phone can watch but not type or click.\n    Fix, once: dishus setup-input   (asks before using sudo; if it says so, log out and back in)"
         ),
     }
 

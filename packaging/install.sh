@@ -75,11 +75,8 @@ if [ -w /dev/uinput ]; then
   ok "keyboard/mouse access (/dev/uinput) OK"
 else
   warn "no access to /dev/uinput yet: the phone could watch but not type or click."
-  echo "  Run these once (they let the user at this PC's screen create virtual input devices):"
-  echo "    sudo install -Dm644 '$here/70-dishus-uinput.rules' /etc/udev/rules.d/70-dishus-uinput.rules"
-  echo "    echo uinput | sudo tee /etc/modules-load.d/uinput.conf"
-  echo "    sudo udevadm control --reload && sudo modprobe uinput && sudo udevadm trigger"
-  echo "  then: systemctl --user restart dishus"
+  echo "  Fix, once:  $bin/dishus setup-input"
+  echo "  (it shows the steps and asks before using sudo; --print only shows them)"
 fi
 
 # 4b. Hyprland: answer xdph's picker for phone requests (opt-in, we never edit your config)

@@ -12,6 +12,8 @@ use std::{
 
 #[cfg(windows)]
 mod setup;
+#[cfg(target_os = "linux")]
+mod setup_input;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -70,6 +72,17 @@ enum Cmd {
     Send {
         #[arg(required = true)]
         files: Vec<PathBuf>,
+    },
+    /// Let the phone type and click on this PC (/dev/uinput). Shows the steps, asks once, then
+    /// runs them with sudo.
+    #[cfg(target_os = "linux")]
+    SetupInput {
+        /// Only print the steps, to run them by hand.
+        #[arg(long)]
+        print: bool,
+        /// Don't ask before running them.
+        #[arg(long)]
+        yes: bool,
     },
     /// Remove DiShus from this PC (pairings and keys are kept in %APPDATA%\dishus).
     #[cfg(windows)]
@@ -598,6 +611,8 @@ async fn main() -> Result<()> {
                 bail!("pairing window expired; run `dishus pair` again");
             }
         }
+        #[cfg(target_os = "linux")]
+        Cmd::SetupInput { print, yes } => setup_input::run(print, yes)?,
         #[cfg(windows)]
         Cmd::Uninstall => setup::uninstall()?,
     }
