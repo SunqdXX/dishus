@@ -208,3 +208,4 @@ Windows support was built by [yasinlol](https://github.com/yasinlol).
 ## Licence
 
 MIT or Apache-2.0, your choice. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+The Android app bundles the Geist font (SIL OFL 1.1); see [THIRD-PARTY.md](THIRD-PARTY.md).
