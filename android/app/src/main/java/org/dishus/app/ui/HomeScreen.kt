@@ -1,9 +1,11 @@
 package org.dishus.app.ui
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,28 +14,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,8 +45,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.delay
@@ -58,6 +65,24 @@ fun expiryText(expiresAt: Long): String {
         left <= 0 -> "expired"
         left >= 86_400 -> "expires in ${(left + 43_200) / 86_400} d"
         else -> "expires in ${left / 3600} h"
+    }
+}
+
+/** A pairing that needs renewing soon (or already has expired). */
+fun expiresSoon(expiresAt: Long) = expiresAt - System.currentTimeMillis() / 1000 < 7 * 86_400
+
+/** Top of a main screen: the brand on the left, the screen's buttons on the right, then the title. */
+@Composable
+fun ScreenTop(title: String, brand: Boolean = true, actions: @Composable () -> Unit = {}) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (brand) Brand(Modifier.padding(start = 4.dp))
+            Spacer(Modifier.weight(1f))
+            actions()
+        }
+        if (title.isNotEmpty()) {
+            Text(title, style = MaterialTheme.typography.headlineLarge, color = P.label, modifier = Modifier.padding(start = 2.dp, top = 20.dp, bottom = 24.dp))
+        }
     }
 }
 
@@ -102,63 +127,99 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
     }
 
     val scanner = rememberLauncherForActivityResult(ScanContract()) { r -> r.contents?.let { pair(it) } }
+    val scan = {
+        scanner.launch(
+            ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt("Scan the code from dishus pair").setBeepEnabled(false).setOrientationLocked(false),
+        )
+    }
+    val shown = pcs.filter { it.id != pendingForget?.id }
+    val firstRun = shown.isEmpty() && pendingForget == null
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Your PCs", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = { settingsOpen = true }) { Text("Settings") }
-            TextButton(onClick = { app.lockNow() }) { Text("Lock") }
+    LazyColumn(Modifier.fillMaxSize().background(P.bg).safeDrawingPadding().padding(horizontal = 20.dp)) {
+        item {
+            ScreenTop(if (firstRun) "" else "Your PCs") {
+                IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Filled.Settings, "Settings", tint = P.secondary) }
+                IconButton(onClick = { app.lockNow() }) { Icon(Icons.Filled.Lock, "Lock the app", tint = P.secondary) }
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        val shown = pcs.filter { it.id != pendingForget?.id }
-        if (shown.isEmpty()) {
-            Text(
-                "No PC paired yet. On the PC run `dishus pair`, then scan the QR code it shows.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
+        if (firstRun) {
+            // First run: one thing to do.
+            item {
+                Column(
+                    Modifier.fillParentMaxHeight(0.75f).fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Logo(64.dp)
+                    Spacer(Modifier.height(24.dp))
+                    Text("Pair your first PC", style = MaterialTheme.typography.headlineSmall, color = P.label, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Run dishus pair on the PC, then scan the code it shows.",
+                        style = MaterialTheme.typography.bodyMedium, color = P.secondary, textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(32.dp))
+                    PrimaryButton(if (pairing) "Pairing…" else "Scan the code", enabled = !pairing) { scan() }
+                    Spacer(Modifier.height(4.dp))
+                    QuietButton("Paste a link instead", color = P.secondary) { pasteOpen = true }
+                    pairError?.let {
+                        Spacer(Modifier.height(12.dp))
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = P.accent, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+            return@LazyColumn
         }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(shown, key = { it.id }) { pc ->
-                Card(Modifier.fillMaxWidth().clickable { onConnect(pc.id) }) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(pc.name, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "${pc.id.take(12)} · ${expiryText(pc.expiresAt.toLong())}",
-                                style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
-                            )
-                        }
-                        Button(onClick = { onConnect(pc.id) }) { Text("Connect") }
-                        // Forget lives in a menu: it used to sit right next to Connect.
-                        var menu by remember { mutableStateOf(false) }
-                        TextButton(onClick = { menu = true }) { Text("⋮") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("Forget this PC…") }, onClick = { menu = false; forget = pc })
+        if (shown.isNotEmpty()) {
+            item {
+                Section {
+                    shown.forEachIndexed { i, pc ->
+                        key(pc.id) {
+                            if (i > 0) RowDivider()
+                            val exp = pc.expiresAt.toLong()
+                            val sameName = shown.count { it.name == pc.name } > 1
+                            var menu by remember { mutableStateOf(false) }
+                            ListRow(
+                                pc.name,
+                                // Only what needs attention: a pairing running out, or which of two
+                                // PCs with the same name (the id prefix `dishus status` shows).
+                                subtitle = when {
+                                    expiresSoon(exp) -> "Pairing ${expiryText(exp)}"
+                                    sameName -> pc.id.take(12)
+                                    else -> null
+                                },
+                                subtitleColor = if (expiresSoon(exp)) P.accent else null,
+                                onClick = { onConnect(pc.id) },
+                                leading = { PcIcon() },
+                            ) {
+                                Box {
+                                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More for ${pc.name}", tint = P.tertiary) }
+                                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("Forget this PC…", color = P.accent) },
+                                            onClick = { menu = false; forget = pc },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
         pendingForget?.let { pc ->
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Forgot ${pc.name}.", modifier = Modifier.weight(1f))
-                    TextButton(onClick = { pendingForget = null }) { Text("Undo") }
+            item {
+                Section {
+                    ListRow("Forgot ${pc.name}", trailing = { QuietButton("Undo") { pendingForget = null } })
                 }
             }
-            Spacer(Modifier.height(8.dp))
         }
-        pairError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(enabled = !pairing, modifier = Modifier.weight(1f), onClick = {
-                scanner.launch(
-                    ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                        .setPrompt("Scan the QR code from `dishus pair`").setBeepEnabled(false).setOrientationLocked(false),
-                )
-            }) { Text(if (pairing) "Pairing…" else "Scan QR") }
-            OutlinedButton(enabled = !pairing, modifier = Modifier.weight(1f), onClick = { pasteOpen = true }) {
-                Text("Paste link")
+        item {
+            Section(header = "Add a PC", footer = pairError, footerColor = P.accent) {
+                ListRow(if (pairing) "Pairing…" else "Scan the code", enabled = !pairing, chevron = true, onClick = { scan() })
+                RowDivider()
+                ListRow("Paste a link", enabled = !pairing, chevron = true, onClick = { pasteOpen = true })
             }
         }
     }
@@ -168,29 +229,56 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
         AlertDialog(
             onDismissRequest = { pasteOpen = false },
             title = { Text("Pairing link") },
-            text = { OutlinedTextField(link, { link = it }, placeholder = { Text("dishus://pair?…") }) },
-            confirmButton = { TextButton(onClick = { pasteOpen = false; pair(link) }) { Text("Pair") } },
-            dismissButton = { TextButton(onClick = { pasteOpen = false }) { Text("Cancel") } },
+            text = { Field(link, "dishus://pair?…") { link = it } },
+            confirmButton = { TextButton(onClick = { pasteOpen = false; pair(link) }, enabled = link.isNotBlank()) { Text("Pair") } },
+            dismissButton = { TextButton(onClick = { pasteOpen = false }) { Text("Cancel", color = P.secondary) } },
         )
     }
     forget?.let { pc ->
         AlertDialog(
             onDismissRequest = { forget = null },
             title = { Text("Forget ${pc.name}?") },
-            text = { Text("This phone forgets the PC. To also revoke it on the PC run `dishus revoke`.") },
+            text = { Text("To also revoke this phone on the PC, run dishus revoke there.", color = P.secondary) },
             confirmButton = {
                 TextButton(onClick = {
                     commitForget() // an earlier pending one, if any
                     pendingForget = pc
                     forget = null
-                }) { Text("Forget") }
+                }) { Text("Forget", color = P.accent) }
             },
-            dismissButton = { TextButton(onClick = { forget = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { forget = null }) { Text("Cancel", color = P.secondary) } },
         )
     }
     if (settingsOpen) AppSettingsDialog(app) { settingsOpen = false }
 }
 
+/** A borderless text field on the control track. */
+@Composable
+fun Field(value: String, placeholder: String, minLines: Int = 1, onChange: (String) -> Unit) {
+    TextField(
+        value, onChange, placeholder = { Text(placeholder, color = P.tertiary) }, minLines = minLines,
+        singleLine = minLines == 1, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small,
+        textStyle = MaterialTheme.typography.bodyMedium,
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = P.fill, unfocusedContainerColor = P.fill,
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+        ),
+    )
+}
+
+/** Title with its value on the right and a slider under it. */
+@Composable
+private fun SliderRow(title: String, value: String, v: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+        Row {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = P.label, modifier = Modifier.weight(1f))
+            Text(value, style = MaterialTheme.typography.bodyMedium, color = P.secondary)
+        }
+        Slider(v, onChange, valueRange = range)
+    }
+}
+
+/** App settings as a full page. Changes apply with Done or Back. */
 @Composable
 fun AppSettingsDialog(app: DishusApp, onClose: () -> Unit) {
     var relays by remember { mutableStateOf(app.prefs.relays.joinToString("\n")) }
@@ -203,56 +291,57 @@ fun AppSettingsDialog(app: DishusApp, onClose: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     val phoneId = remember { runCatching { app.core.phoneId() }.getOrDefault("?") }
 
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Settings") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Relay servers (one per line, empty = iroh public relays)", style = MaterialTheme.typography.labelMedium)
-                OutlinedTextField(relays, { relays = it }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                LabeledSwitch("Direct connections only (no relay)", noRelay) { noRelay = it }
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Auto-lock after ${if (lockMin == 0) "leaving the app" else "$lockMin min in background"}")
-                Slider(lockMin.toFloat(), { lockMin = it.toInt() }, valueRange = 0f..30f, steps = 29)
-                LabeledSwitch("Connect to last PC on unlock", autoConnect) { autoConnect = it }
-                LabeledSwitch("Keyboard haptics", haptics) { haptics = it }
-                LabeledSwitch("Allow screenshots (the PC screen also shows in recents)", shots) { shots = it }
-                Text("Pointer speed ${"%.1f".format(speed)}×")
-                Slider(speed, { speed = it }, valueRange = 0.3f..5f)
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("This phone's id (matches `dishus list` on the PC):", style = MaterialTheme.typography.labelMedium)
-                Text(phoneId, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val list = relays.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-                try {
-                    app.core.setRelays(RelaySettings(list, noRelay))
-                    app.prefs.relays = list
-                    app.prefs.disableRelays = noRelay
-                    app.prefs.autoLockMinutes = lockMin
-                    app.prefs.autoConnect = autoConnect
-                    app.prefs.haptics = haptics
-                    app.prefs.allowScreenshots = shots
-                    app.screenshotsAllowed.value = shots
-                    app.prefs.pointerSpeed = speed
-                    onClose()
-                } catch (e: Exception) {
-                    error = e.message
-                }
-            }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
-    )
-}
+    fun done() {
+        val list = relays.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        try {
+            app.core.setRelays(RelaySettings(list, noRelay))
+            app.prefs.relays = list
+            app.prefs.disableRelays = noRelay
+            app.prefs.autoLockMinutes = lockMin
+            app.prefs.autoConnect = autoConnect
+            app.prefs.haptics = haptics
+            app.prefs.allowScreenshots = shots
+            app.screenshotsAllowed.value = shots
+            app.prefs.pointerSpeed = speed
+            onClose()
+        } catch (e: Exception) {
+            error = e.message ?: "Could not save"
+        }
+    }
 
-@Composable
-fun LabeledSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text(label, Modifier.weight(1f))
-        Spacer(Modifier.width(8.dp))
-        Switch(checked, onChange)
+    Dialog(onDismissRequest = { done() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        BackHandler { done() }
+        Column(
+            Modifier.fillMaxSize().background(P.bg).safeDrawingPadding().padding(horizontal = 20.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            ScreenTop("Settings", brand = false) { QuietButton("Done") { done() } }
+            Section("Security") {
+                SliderRow("Auto-lock", if (lockMin == 0) "On leaving" else "$lockMin min", lockMin.toFloat(), 0f..30f) { lockMin = Math.round(it) }
+                RowDivider()
+                SwitchRow("Open the last PC on unlock", autoConnect) { autoConnect = it }
+                RowDivider()
+                SwitchRow("Allow screenshots", shots) { shots = it }
+            }
+            Section("Input") {
+                SliderRow("Pointer speed", "${"%.1f".format(speed)}×", speed, 0.3f..5f) { speed = it }
+                RowDivider()
+                SwitchRow("Key haptics", haptics) { haptics = it }
+            }
+            Section(
+                "Network", footer = error ?: "Relays, one per line. Empty uses the public ones.",
+                footerColor = if (error != null) P.accent else null,
+            ) {
+                SwitchRow("Direct connections only", noRelay) { noRelay = it }
+                RowDivider()
+                Box(Modifier.padding(12.dp)) { Field(relays, "https://relay.example", minLines = 2) { relays = it } }
+            }
+            Section("This phone", footer = "Shown by dishus list on the PC.") {
+                Text(
+                    phoneId, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = P.secondary,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
     }
 }

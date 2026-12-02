@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,55 +90,77 @@ fun LockScreen(app: DishusApp, activity: FragmentActivity) {
     }
 
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(28.dp),
+        Modifier.fillMaxSize().background(P.bg).safeDrawingPadding().padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("DiShus", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.height(8.dp))
+        Logo(72.dp)
+        Spacer(Modifier.height(18.dp))
+        Wordmark(20)
+        Spacer(Modifier.height(40.dp))
         if (offerBiometric) {
-            Text("Also unlock with your fingerprint or face?", style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = {
+            Text(
+                "Unlock with your fingerprint too?", style = MaterialTheme.typography.headlineSmall,
+                color = P.label, textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(32.dp))
+            PrimaryButton("Turn on") {
                 val enc = app.vault.biometricEncryptCipher()
                 prompt(activity, enc, "Enable biometric unlock") { c ->
                     app.vault.biometricStore(c, pw); pw = ""; pw2 = ""; app.markUnlocked()
                 }
-            }) { Text("Enable biometric unlock") }
-            TextButton(onClick = { pw = ""; pw2 = ""; app.markUnlocked() }) { Text("Not now") }
+            }
+            QuietButton("Not now", color = P.secondary) { pw = ""; pw2 = ""; app.markUnlocked() }
             return@Column
         }
         Text(
-            if (creating) "Choose an app password. It encrypts this phone's key; there is no recovery."
-            else "Enter your app password",
-            style = MaterialTheme.typography.bodyMedium,
+            if (creating) "Choose a password. It locks this phone's key, and it can't be recovered."
+            else "Enter your password",
+            style = MaterialTheme.typography.bodyMedium, color = P.secondary, textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(20.dp))
-        OutlinedTextField(
-            value = pw, onValueChange = { pw = it }, label = { Text("Password") }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-            modifier = Modifier.fillMaxWidth(),
+        Spacer(Modifier.height(28.dp))
+        val fieldColors = TextFieldDefaults.colors(
+            focusedContainerColor = P.row, unfocusedContainerColor = P.row, disabledContainerColor = P.row,
+            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
         )
-        if (creating) {
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = pw2, onValueChange = { pw2 = it }, label = { Text("Repeat password") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth(),
+        val passwordKeys = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+        Column(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(P.row)
+                .border(0.5.dp, P.border, MaterialTheme.shapes.medium),
+        ) {
+            TextField(
+                value = pw, onValueChange = { pw = it }, placeholder = { Text("Password", color = P.tertiary) },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = passwordKeys,
+                colors = fieldColors, modifier = Modifier.fillMaxWidth(),
+            )
+            if (creating) {
+                RowDivider()
+                TextField(
+                    value = pw2, onValueChange = { pw2 = it }, placeholder = { Text("Repeat password", color = P.tertiary) },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = passwordKeys,
+                    colors = fieldColors, modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        val hint = when {
+            error != null -> error
+            creating && pw.isNotEmpty() && pw.length < 8 -> "At least 8 characters"
+            else -> null
+        }
+        hint?.let {
+            Text(
+                it, style = MaterialTheme.typography.bodySmall, color = if (error != null) P.accent else P.secondary,
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 6.dp),
             )
         }
-        error?.let { Spacer(Modifier.height(8.dp)); Text(it, color = MaterialTheme.colorScheme.error) }
-        Spacer(Modifier.height(20.dp))
-        Button(
+        Spacer(Modifier.height(24.dp))
+        PrimaryButton(
+            if (busy) "Deriving key…" else if (creating) "Create" else "Unlock",
             enabled = !busy && pw.length >= 8 && (!creating || pw == pw2),
-            onClick = { finishUnlock(pw) },
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (busy) "Deriving key…" else if (creating) "Create" else "Unlock") }
-        if (creating && pw.isNotEmpty() && pw.length < 8) Text("At least 8 characters", style = MaterialTheme.typography.bodySmall)
+        ) { finishUnlock(pw) }
         if (!creating && app.vault.biometricEnabled()) {
-            OutlinedButton(onClick = { biometricUnlock() }, modifier = Modifier.fillMaxWidth()) { Text("Use biometrics") }
+            Spacer(Modifier.height(4.dp))
+            QuietButton("Use fingerprint", color = P.secondary) { biometricUnlock() }
         }
     }
 }

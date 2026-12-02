@@ -232,7 +232,7 @@ on congestion fps goes 60 -> 30 first, then the bitrate goes to what the link de
 while the queue drains); it probes up +15 %/s far below the rate where trouble started and
 +4 %/s near it (forgotten after 10 s clean); picture size steps 1440 -> 1080 -> 720, never
 lower, only after 5 s below the size's minimum bitrate with fps already lowered, and back up
-after 20 s clean (doubling after a failed try); a frame is given up after 2 s (outage), not
+after 8 s clean (doubling after a failed try), with no step down in a stream's first 8 s; a frame is given up after 2 s (outage), not
 1 s; a size change keeps the sender and its queue. The per-second DEBUG line shows size,
 delivered rate, queue, base RTT and relay/direct.
 Numbers, LAB ONLY (loopback in a private user + network namespace shaped by `tc netem`, no
@@ -258,6 +258,38 @@ gate, and nothing is kept. 1,308 were not within 60 s of a session, so not the o
 is on. The gate refused no device in that time. The daemon keeps a fixed UDP port and uses
 port mapping (UPnP/NAT-PMP), so random internet probes are the likely source (unproven: the
 line has no address). No hardening needed for safety; the log level is the only issue.
+
+Phone test, real network (2026-12-02; the owner's Fold7 on a temporary test daemon with its
+own config, test picture, real `dishus.service` untouched; one sample per case, mobile link
+quality varied). Wi-Fi: direct, delay 26 to 32 ms, decode ~8 ms. Wi-Fi off mid-stream ->
+mobile data: direct path again, RTT 45 to 60 ms, ~8 Mbit/s.
+- First run: reconnect ~3 s, then the size fell 1440 -> 1080 -> 720 within 11 s (the new
+  path stalls for a few seconds after a switch and looked like a slow link) and took ~53 s to
+  get back to 1440p60.
+- Fix (65f5e44): no size step down in a stream's first 8 s; step up after 8 s clean (was 20 s).
+- Second run: reconnect 2 s, back at 1440p after 36 s; over the mobile part 1440p for 57 s,
+  1080p 26 s, 720p 8 s; phone delay avg 59 ms, decode 8.4 ms. Back to Wi-Fi: ~1 s reconnect.
+
+3. Landscape on the phone (aeaf056). Turning the phone makes the PC screen fullscreen
+(immersive: system bars hidden, an edge swipe shows them for a moment); the keyboard hides
+behind a small handle at the bottom: tap toggles it, drag up shows it, drag down hides it.
+Portrait unchanged. Tested on the Fold7 over adb: handle tap and drags work; mouse swipes
+near the bottom edge moved the pointer (68 move events) and never opened the keyboard;
+rotating back and forth caused no reconnect and no stream restart; portrait unchanged.
+
+App look (owner's request, 2026-12-02). New design: black, warm white and greys, one muted
+clay colour for warnings and destructive actions only, no green; one typeface (Geist, OFL,
+bundled, 165 KB, licence in the app's assets); new logo (a "D" sending a signal on a monitor)
+as the adaptive launcher icon (with a themed-icon layer) and on the lock and first-run
+screens. Screens: home (brand, title, PC rows with a PC symbol; a second line only for a
+pairing that expires within 7 days or for two PCs with the same name; Forget behind the row
+menu with undo), first run (one button: scan the code), settings as a full page (grouped,
+fewer words), stream sheet (one status line, segmented controls, renew 30 days / 6 months),
+glass status pill over the picture, monochrome keyboard with even label sizes, lock screen.
+Dark only now (it followed nothing before either). Checked on the Fold7 with the owner's
+font size 130 % and Bold text on: home, settings, remote screen, stream sheet. Not checked
+in screenshots: the lock screen (always screenshot-protected), landscape after the restyle,
+the PC symbol (installed, needs one look after unlock).
 
 ## Next (none started; each needs the owner's go)
 

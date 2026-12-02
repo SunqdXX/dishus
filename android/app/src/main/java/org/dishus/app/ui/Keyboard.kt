@@ -46,11 +46,11 @@ import org.dishus.app.input.Layout
 fun PcKeyboard(controller: RemoteController, mods: Map<Int, ModState>, haptics: Boolean, modifier: Modifier = Modifier) {
     val shiftOn = (mods[Evdev.LEFTSHIFT] ?: mods[Evdev.RIGHTSHIFT]) != null
     Column(
-        modifier.background(Color(0xFF0B0E11)).padding(2.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier.background(P.keyboardBg).padding(horizontal = 3.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         for (row in Layout.rows) {
-            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (k in row) {
                     KeyCap(k, mods[k.code], shiftOn, haptics, controller, Modifier.weight(k.weight).fillMaxHeight())
                 }
@@ -65,15 +65,18 @@ private fun KeyCap(k: Key, mod: ModState?, shiftOn: Boolean, haptics: Boolean, c
     val view = LocalView.current
     val longPressMs = LocalViewConfiguration.current.longPressTimeoutMillis
     val isMod = k.code in Evdev.MODIFIERS
+    // Apple's keyboard: character keys raised, function and modifier keys a shade darker.
+    val function = isMod || (k.label.length > 1 && k.code != Evdev.SPACE)
     val bg = when {
-        mod == ModState.LOCKED -> KeyLocked
-        mod == ModState.STICKY -> KeySticky
-        pressed -> KeyBgPressed
-        else -> KeyBg
+        mod == ModState.LOCKED -> P.label
+        mod == ModState.STICKY -> P.thumb
+        pressed -> P.keyPressed
+        function -> P.keyFunction
+        else -> P.key
     }
     Box(
         modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(7.dp))
             .background(bg)
             .pointerInput(k.code, haptics) {
                 awaitEachGesture {
@@ -108,16 +111,17 @@ private fun KeyCap(k: Key, mod: ModState?, shiftOn: Boolean, haptics: Boolean, c
 private fun KeyLabel(label: String, locked: Boolean, isMod: Boolean) {
     BoxWithConstraints(contentAlignment = Alignment.Center) {
         val density = LocalDensity.current
-        val wanted = with(density) { (if (label.length > 3) 11.sp else 15.sp).toPx() }
+        // Characters large, names (Tab, Home, F10) all one smaller size, so rows read evenly.
+        val wanted = with(density) { (if (label.length > 1) 12.sp else 18.sp).toPx() }
         // ~0.62 em per glyph is a safe average for the default sans font, caps included.
         val fitW = with(density) { (maxWidth - 4.dp).toPx() } / (label.length.coerceAtLeast(1) * 0.62f)
         val fitH = with(density) { maxHeight.toPx() } * 0.6f
         val px = minOf(wanted, fitW, fitH).coerceAtLeast(1f)
         Text(
             label,
-            color = if (locked) Color(0xFF07130D) else Color(0xFFE6EBEF),
+            color = if (locked) Color.Black else P.keyLabel,
             fontSize = with(density) { px.toSp() },
-            fontWeight = if (isMod) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (isMod) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
             softWrap = false,
         )
