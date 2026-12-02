@@ -236,11 +236,20 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
             enabled: f.enabled,
             max_bytes: f.max_bytes(),
         });
-        tokio::spawn(crate::files::serve(
-            conn.clone(),
-            state.clone(),
-            name.clone(),
-        ))
+        let (to_phone, to_phone_rx) = mpsc::channel(crate::files_out::OUTBOX);
+        state.set_session_files_out(sid, to_phone);
+        (
+            tokio::spawn(crate::files::serve(
+                conn.clone(),
+                state.clone(),
+                name.clone(),
+            )),
+            tokio::spawn(crate::files_out::serve(
+                conn.clone(),
+                to_phone_rx,
+                name.clone(),
+            )),
+        )
     });
 
     let (vid_tx, vid_rx) = mpsc::channel::<VideoCmd>(16);
@@ -341,8 +350,9 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
         v.abort();
     }
     // A file still coming in is dropped, which deletes its .part.
-    if let Some(f) = files {
-        f.abort();
+    if let Some((incoming, outgoing)) = files {
+        incoming.abort();
+        outgoing.abort();
     }
     drop(audio);
     let _ = out_tx.send(ServerMsg::Bye { reason }).await;

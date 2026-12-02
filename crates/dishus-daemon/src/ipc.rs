@@ -102,6 +102,9 @@ where
                 read_frame(&mut stream, MAX_IPC_FRAME),
             )
             .await??;
+            if let IpcRequest::SendFile { path } = req {
+                return send_file(&ctx.state, path, &mut stream).await;
+            }
             let resp = handle(&ctx, req).await;
             write_frame(&mut stream, &resp, MAX_IPC_FRAME).await?;
             Ok(())
@@ -111,6 +114,63 @@ where
             tracing::debug!("ipc: {e:#}");
         }
     });
+}
+
+/// `dishus send`: hand the file to the session's outbox, report progress every 250 ms until it's
+/// done. `dishus send` writes nothing after its request, so the connection closing (Ctrl-C) or a
+/// failed progress write means it's gone: returning drops `result`, which cancels the transfer.
+pub async fn send_file<S>(st: &AppState, path: String, stream: &mut S) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let path = std::path::PathBuf::from(path);
+    let size = match std::fs::metadata(&path) {
+        _ if !path.is_absolute() => Err("need an absolute path".to_string()),
+        Ok(m) if m.is_file() => Ok(m.len()),
+        Ok(_) => Err(format!("{} is not a file", path.display())),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    };
+    let outbox = st.files_outbox().ok_or_else(|| {
+        "no phone connected (or its DiShus is too old to receive files)".to_string()
+    });
+    let (size, (phone, outbox)) = match (size, outbox) {
+        (Ok(s), Ok(o)) => (s, o),
+        (Err(e), _) | (_, Err(e)) => {
+            write_frame(stream, &IpcResponse::Error(e), MAX_IPC_FRAME).await?;
+            return Ok(());
+        }
+    };
+    let (progress, seen) = tokio::sync::watch::channel(0u64);
+    let (done, mut result) = tokio::sync::oneshot::channel();
+    let job = crate::files_out::Outgoing {
+        path,
+        progress,
+        done,
+    };
+    if outbox.send(job).await.is_err() {
+        write_frame(stream, &err("the session just ended"), MAX_IPC_FRAME).await?;
+        return Ok(());
+    }
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut byte = [0u8; 1];
+    loop {
+        tokio::select! {
+            _ = tokio::io::AsyncReadExt::read(stream, &mut byte) => return Ok(()),
+            r = &mut result => {
+                let resp = match r {
+                    Ok(Ok(name)) => IpcResponse::Ok(format!("saved on {phone} as {name}")),
+                    Ok(Err(e)) => err(format!("{e:#}")),
+                    Err(_) => err("the session ended"),
+                };
+                write_frame(stream, &resp, MAX_IPC_FRAME).await?;
+                return Ok(());
+            }
+            _ = tick.tick() => {
+                let sent = *seen.borrow();
+                write_frame(stream, &IpcResponse::Progress { sent, size }, MAX_IPC_FRAME).await?;
+            }
+        }
+    }
 }
 
 fn err(e: impl std::fmt::Display) -> IpcResponse {
@@ -206,6 +266,8 @@ async fn handle(ctx: &IpcContext, req: IpcRequest) -> IpcResponse {
             Ok(()) => IpcResponse::Ok("unlocked".into()),
             Err(e) => err(e),
         },
+        // handled in spawn_client: it answers with a stream of frames
+        IpcRequest::SendFile { .. } => err("internal: SendFile"),
         IpcRequest::SetupCapture => match st.capture.setup_interactive().await {
             Ok(s) => IpcResponse::Ok(s),
             Err(e) => err(format!("{e:#}")),

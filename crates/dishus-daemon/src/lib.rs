@@ -13,6 +13,7 @@ pub mod doctor;
 #[path = "doctor_win.rs"]
 pub mod doctor;
 pub mod files;
+pub mod files_out;
 pub mod gate;
 pub mod identity;
 pub mod ipc;

@@ -331,6 +331,101 @@ impl Drop for FileUpload {
     }
 }
 
+/// A file the PC offers (`dishus send`, beta); from [`Session::next_incoming_file`]. Answer
+/// with [`FileDownload::accept`] or [`FileDownload::decline`], read it with
+/// [`FileDownload::read`], then report [`FileDownload::saved`] or [`FileDownload::failed`].
+/// Dropped before that, it is cancelled and the PC is told.
+pub struct FileDownload {
+    pub name: String,
+    pub size: u64,
+    send: iroh::endpoint::SendStream,
+    recv: iroh::endpoint::RecvStream,
+    got: u64,
+    /// The PC has its answer: nothing to cancel on drop.
+    done: bool,
+}
+
+/// The PC sends nothing for this long: give up (same as the PC's own stall limit).
+const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
+
+impl FileDownload {
+    pub fn received(&self) -> u64 {
+        self.got
+    }
+
+    pub async fn accept(&mut self) -> Result<()> {
+        write_frame(&mut self.send, &FileAnswer::Accept, MAX_FILE_FRAME).await?;
+        Ok(())
+    }
+
+    pub async fn decline(mut self, why: FileRefusal) -> Result<()> {
+        self.done = true;
+        write_frame(&mut self.send, &FileAnswer::Refuse(why), MAX_FILE_FRAME).await?;
+        self.send.finish()?;
+        let _ = timeout(Duration::from_secs(2), self.send.stopped()).await;
+        Ok(())
+    }
+
+    /// The next piece; `None` once exactly `size` bytes arrived and the PC ended the stream.
+    pub async fn read(&mut self) -> Result<Option<Bytes>> {
+        let chunk = match timeout(DOWNLOAD_STALL, self.recv.read_chunk(64 * 1024)).await {
+            Err(_) => bail!("the PC stopped sending"),
+            Ok(Err(iroh::endpoint::ReadError::Reset(code)))
+                if code.into_inner() == u64::from(CANCELLED) =>
+            {
+                bail!("cancelled on the PC")
+            }
+            Ok(Err(e)) => bail!("connection lost: {e}"),
+            Ok(Ok(c)) => c,
+        };
+        match chunk {
+            None if self.got == self.size => Ok(None),
+            None => bail!("the PC stopped after {} of {} bytes", self.got, self.size),
+            Some(c) => {
+                self.got += c.len() as u64;
+                if self.got > self.size {
+                    bail!("the PC sent more than the {} bytes it announced", self.size);
+                }
+                Ok(Some(c))
+            }
+        }
+    }
+
+    /// The file is in place under `name`: tell the PC.
+    pub async fn saved(mut self, name: &str) -> Result<()> {
+        self.done = true;
+        let r = FileResult::Saved { name: name.into() };
+        r.validate().map_err(|e| anyhow::anyhow!(e))?;
+        write_frame(&mut self.send, &r, MAX_FILE_FRAME).await?;
+        self.send.finish()?;
+        let _ = timeout(Duration::from_secs(2), self.send.stopped()).await;
+        Ok(())
+    }
+
+    /// Everything arrived but the file could not be kept.
+    pub async fn failed(mut self) -> Result<()> {
+        self.done = true;
+        write_frame(&mut self.send, &FileResult::Failed, MAX_FILE_FRAME).await?;
+        self.send.finish()?;
+        Ok(())
+    }
+
+    /// Stop now; the PC hears "cancelled on the phone".
+    pub fn cancel(&mut self) {
+        self.done = true;
+        let _ = self.recv.stop(CANCELLED.into());
+        let _ = self.send.reset(CANCELLED.into());
+    }
+}
+
+impl Drop for FileDownload {
+    fn drop(&mut self) {
+        if !self.done {
+            self.cancel();
+        }
+    }
+}
+
 /// Video frame delivered in order, ready for the decoder.
 #[derive(Debug, Clone)]
 pub struct VideoPacket {
@@ -344,6 +439,7 @@ pub struct Session {
     control_rx: tokio::sync::Mutex<mpsc::Receiver<ServerMsg>>,
     video_rx: tokio::sync::Mutex<mpsc::Receiver<VideoPacket>>,
     audio_rx: tokio::sync::Mutex<mpsc::Receiver<AudioPacket>>,
+    incoming_rx: tokio::sync::Mutex<mpsc::Receiver<FileDownload>>,
     rtt_ms: Arc<AtomicU64>,
     closed: Arc<AtomicBool>,
     /// session/2 or newer: the PC can send audio.
@@ -610,6 +706,37 @@ impl Session {
         });
 
         let version = session_version(conn.alpn()).unwrap_or(1);
+        // Files from the PC (session/3): each comes on a stream the PC opens, with its offer
+        // first. One at a time is enough, the PC sends them one after another.
+        let (inc_tx, inc_rx) = mpsc::channel::<FileDownload>(1);
+        let f_conn = conn.clone();
+        let files_in = tokio::spawn(async move {
+            if version < 3 {
+                return;
+            }
+            while let Ok((send, mut recv)) = f_conn.accept_bi().await {
+                let offer: Result<Result<FileOffer, _>, _> = timeout(
+                    Duration::from_secs(10),
+                    read_frame(&mut recv, MAX_FILE_FRAME),
+                )
+                .await;
+                let Ok(Ok(offer)) = offer else {
+                    let _ = recv.stop(0u32.into());
+                    continue;
+                };
+                let d = FileDownload {
+                    name: offer.name,
+                    size: offer.size,
+                    send,
+                    recv,
+                    got: 0,
+                    done: false,
+                };
+                if inc_tx.send(d).await.is_err() {
+                    break;
+                }
+            }
+        });
         Ok(Self {
             audio_supported: version >= 2,
             files_supported: version >= 3,
@@ -619,10 +746,11 @@ impl Session {
             control_rx: tokio::sync::Mutex::new(ctl_rx),
             video_rx: tokio::sync::Mutex::new(vid_rx),
             audio_rx: tokio::sync::Mutex::new(aud_rx),
+            incoming_rx: tokio::sync::Mutex::new(inc_rx),
             rtt_ms,
             closed,
             timed_out,
-            tasks: vec![writer, reader, video, audio, watchdog],
+            tasks: vec![writer, reader, video, audio, watchdog, files_in],
         })
     }
 
@@ -696,6 +824,12 @@ impl Session {
 
     pub async fn next_video(&self) -> Option<VideoPacket> {
         self.video_rx.lock().await.recv().await
+    }
+
+    /// The next file the PC offers; None once the session is closed (or for a PC too old to
+    /// send files).
+    pub async fn next_incoming_file(&self) -> Option<FileDownload> {
+        self.incoming_rx.lock().await.recv().await
     }
 
     /// Next Opus packet, in arrival order (datagrams can arrive out of order: check `seq`).

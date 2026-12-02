@@ -1,16 +1,20 @@
-//! Phone → PC file send (session/3 only).
+//! File send in both directions (session/3 only; beta).
 //!
-//! One bidirectional QUIC stream per file, opened by the phone while the session runs:
+//! One bidirectional QUIC stream per file. The side that has the file opens it:
 //!
 //! ```text
-//! phone: FileOffer                      PC: FileAnswer (Accept / Refuse)
-//! phone: exactly `size` raw bytes, FIN  PC: FileResult (once the file is in place)
+//! sender: FileOffer                      receiver: FileAnswer (Accept / Refuse)
+//! sender: exactly `size` raw bytes, FIN  receiver: FileResult (once the file is in place)
 //! ```
 //!
+//! Phone to PC: the phone opens the stream. PC to phone (`dishus send`): the PC opens it, and the
+//! phone asks its user first (a refusal is then [`FileRefusal::Declined`]).
+//!
 //! Frames use the control-stream framing ([`crate::write_frame`]) with [`MAX_FILE_FRAME`]. The
-//! name in the offer is only a wish: the PC cleans it up, never overwrites anything, and says
-//! what it really saved the file as. The phone cancels by resetting its send side with
-//! [`CANCELLED`]; the PC then deletes what it had written.
+//! name in the offer is only a wish: the receiver cleans it up, never overwrites anything, and
+//! says what it really saved the file as. The sender cancels by resetting its send side with
+//! [`CANCELLED`], the receiver by stopping its receive side with it; the receiver then deletes
+//! what it had written.
 
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +58,8 @@ pub enum FileRefusal {
     Busy,
     /// The PC could not create the file.
     Failed,
+    /// PC to phone: the phone's user said no (or didn't answer in time).
+    Declined,
 }
 
 impl std::fmt::Display for FileRefusal {
@@ -70,6 +76,7 @@ impl std::fmt::Display for FileRefusal {
             FileRefusal::NoSpace => f.write_str("not enough free space on the PC"),
             FileRefusal::Busy => f.write_str("the PC is still receiving another file"),
             FileRefusal::Failed => f.write_str("the PC could not save the file"),
+            FileRefusal::Declined => f.write_str("declined on the phone"),
         }
     }
 }
@@ -88,7 +95,7 @@ impl Validate for FileAnswer {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileResult {
-    /// Saved in the PC's DiShus folder under this name.
+    /// Saved in the receiver's DiShus folder under this name.
     Saved {
         name: String,
     },

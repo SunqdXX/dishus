@@ -65,6 +65,12 @@ enum Cmd {
     SetupCapture,
     /// Check that this PC can stream: test-encodes with every encoder and says what to install.
     Doctor,
+    /// (beta) Send files to the connected phone. The phone asks before taking each one and saves
+    /// it in Downloads/DiShus without overwriting anything. Ctrl-C cancels.
+    Send {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
     /// Remove DiShus from this PC (pairings and keys are kept in %APPDATA%\dishus).
     #[cfg(windows)]
     Uninstall,
@@ -211,6 +217,67 @@ async fn call(req: IpcRequest, wait: Duration) -> Result<IpcResponse> {
         bail!("{e}");
     }
     Ok(resp)
+}
+
+/// `dishus send`: one file after another; stops at the first one that fails.
+async fn send_files(files: &[PathBuf]) -> Result<()> {
+    use std::io::Write as _;
+    for (i, f) in files.iter().enumerate() {
+        let path = std::path::absolute(f).with_context(|| format!("{}", f.display()))?;
+        if !path.is_file() {
+            bail!("{} is not a file", f.display());
+        }
+        let name = path.file_name().map_or_else(
+            || f.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let count = if files.len() > 1 {
+            format!("[{}/{}] ", i + 1, files.len())
+        } else {
+            String::new()
+        };
+        let mut s = connect().await?;
+        let req = IpcRequest::SendFile {
+            path: path.to_string_lossy().into_owned(),
+        };
+        write_frame(&mut s, &req, MAX_IPC_FRAME).await?;
+        let started = std::time::Instant::now();
+        let mut first_byte: Option<(std::time::Instant, u64)> = None;
+        loop {
+            // The daemon reports every 250 ms; silence means it's gone.
+            let resp: IpcResponse =
+                timeout(Duration::from_secs(10), read_frame(&mut s, MAX_IPC_FRAME))
+                    .await
+                    .context("daemon stopped answering")??;
+            match resp {
+                IpcResponse::Progress { sent: 0, .. } => {
+                    let waited = started.elapsed().as_secs();
+                    print!("\r{count}{name}: waiting for the phone to accept ({waited} s)   ");
+                }
+                IpcResponse::Progress { sent, size } => {
+                    let (t0, s0) = *first_byte.get_or_insert((std::time::Instant::now(), sent));
+                    let secs = t0.elapsed().as_secs_f64().max(0.001);
+                    let mbps = (sent - s0) as f64 / secs / 1e6;
+                    let pct = (sent * 100).checked_div(size).unwrap_or(100);
+                    print!(
+                        "\r{count}{name}: {pct} % of {:.1} MB, {mbps:.1} MB/s        ",
+                        size as f64 / 1e6
+                    );
+                }
+                IpcResponse::Ok(m) => {
+                    println!("\r{count}{name}: {m}                              ");
+                    break;
+                }
+                IpcResponse::Error(e) => {
+                    println!();
+                    bail!("{name}: {e}");
+                }
+                r => bail!("unexpected reply {r:?}"),
+            }
+            let _ = std::io::stdout().flush();
+        }
+    }
+    Ok(())
 }
 
 /// What `dishus pair` step 1 and `dishus setup-capture` say first.
@@ -518,6 +585,7 @@ async fn main() -> Result<()> {
             Err(e) => return Err(e),
         },
         Cmd::Doctor => doctor()?,
+        Cmd::Send { files } => send_files(&files).await?,
         Cmd::SetupCapture => {
             println!("{}", SETUP_TEXT[1]);
             match call(IpcRequest::SetupCapture, Duration::from_secs(180)).await? {

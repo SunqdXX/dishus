@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
 use zeroize::Zeroize;
 
-use dishus_proto::{ClientMsg, MouseButton, PairingInfo, Quality, ServerMsg, StreamParams};
+use dishus_proto::{
+    ClientMsg, MouseButton, PairingInfo, Quality, ServerMsg, StreamParams, files::FileRefusal,
+};
 
 use crate::{
     client::{Client, FileRefused, FileUpload, NetConfig, Session},
@@ -442,6 +444,166 @@ pub struct FilesInfo {
     pub max_bytes: u64,
 }
 
+/// Why the phone says no to a file from the PC.
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum DeclineReason {
+    /// The user said no, or didn't answer.
+    Declined,
+    NoSpace,
+    TooBig {
+        max_bytes: u64,
+    },
+}
+
+/// A file the PC offers. Cancelled (the PC is told) by `cancel` or when destroyed unfinished.
+#[derive(uniffi::Object)]
+pub struct IncomingFile {
+    name: String,
+    size: u64,
+    down: Arc<tokio::sync::Mutex<Option<crate::client::FileDownload>>>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    cancel: Arc<tokio::sync::Notify>,
+    received: Arc<std::sync::atomic::AtomicU64>,
+    handle: tokio::runtime::Handle,
+}
+
+impl IncomingFile {
+    async fn run<T: Send + 'static>(
+        &self,
+        f: impl for<'a> FnOnce(
+            &'a mut Option<crate::client::FileDownload>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T, DishusError>> + Send + 'a>,
+        > + Send
+        + 'static,
+    ) -> Result<T, DishusError> {
+        let (down, cancelled, cancel) = (
+            self.down.clone(),
+            self.cancelled.clone(),
+            self.cancel.clone(),
+        );
+        self.handle
+            .spawn(async move {
+                let wake = cancel.notified();
+                tokio::pin!(wake);
+                wake.as_mut().enable();
+                let mut g = down.lock().await;
+                if cancelled.load(std::sync::atomic::Ordering::SeqCst) || g.is_none() {
+                    return Err(cancelled_err());
+                }
+                tokio::select! {
+                    r = f(&mut g) => r,
+                    _ = wake => Err(cancelled_err()),
+                }
+            })
+            .await
+            .map_err(|e| DishusError::Internal { msg: e.to_string() })?
+    }
+}
+
+#[uniffi::export]
+impl IncomingFile {
+    /// The name the PC offers (not cleaned up: the app's save step does that).
+    pub fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn received(&self) -> u64 {
+        self.received.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub async fn accept(&self) -> Result<(), DishusError> {
+        self.run(|d| {
+            Box::pin(async move {
+                d.as_mut()
+                    .ok_or_else(cancelled_err)?
+                    .accept()
+                    .await
+                    .map_err(net_err)
+            })
+        })
+        .await
+    }
+
+    pub async fn decline(&self, why: DeclineReason) -> Result<(), DishusError> {
+        let r = match why {
+            DeclineReason::Declined => FileRefusal::Declined,
+            DeclineReason::NoSpace => FileRefusal::NoSpace,
+            DeclineReason::TooBig { max_bytes } => FileRefusal::TooBig { max_bytes },
+        };
+        self.run(move |d| {
+            Box::pin(async move {
+                d.take()
+                    .ok_or_else(cancelled_err)?
+                    .decline(r)
+                    .await
+                    .map_err(net_err)
+            })
+        })
+        .await
+    }
+
+    /// The next piece; None once all of it arrived. Errors after `cancel`, or when the PC
+    /// cancels, stalls or the connection drops.
+    pub async fn read(&self) -> Result<Option<Vec<u8>>, DishusError> {
+        let received = self.received.clone();
+        self.run(move |d| {
+            Box::pin(async move {
+                let down = d.as_mut().ok_or_else(cancelled_err)?;
+                let c = down.read().await.map_err(net_err)?;
+                received.store(down.received(), std::sync::atomic::Ordering::Relaxed);
+                Ok(c.map(|b| b.to_vec()))
+            })
+        })
+        .await
+    }
+
+    /// The file is in place: tell the PC the name it got.
+    pub async fn saved(&self, name: String) -> Result<(), DishusError> {
+        self.run(move |d| {
+            Box::pin(async move {
+                d.take()
+                    .ok_or_else(cancelled_err)?
+                    .saved(&name)
+                    .await
+                    .map_err(net_err)
+            })
+        })
+        .await
+    }
+
+    /// Everything arrived but the file could not be kept.
+    pub async fn failed(&self) -> Result<(), DishusError> {
+        self.run(|d| {
+            Box::pin(async move {
+                d.take()
+                    .ok_or_else(cancelled_err)?
+                    .failed()
+                    .await
+                    .map_err(net_err)
+            })
+        })
+        .await
+    }
+
+    /// Stop now; a `read` in progress returns an error.
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cancel.notify_waiters();
+        let down = self.down.clone();
+        self.handle.spawn(async move {
+            if let Some(mut d) = down.lock().await.take() {
+                d.cancel();
+            }
+        });
+    }
+}
+
 /// A file the PC accepted. Cancelled (the PC deletes the partial file) by `cancel` or when
 /// destroyed unfinished.
 #[derive(uniffi::Object)]
@@ -614,6 +776,27 @@ impl RemoteSession {
             cancelled: Arc::default(),
             cancel: Arc::default(),
             sent: Arc::default(),
+            handle: self.handle.clone(),
+        }))
+    }
+
+    /// The next file the PC offers (`dishus send`, beta); None once the session is closed.
+    /// Answer it with `accept` or `decline` within 60 s.
+    pub async fn next_incoming_file(&self) -> Option<Arc<IncomingFile>> {
+        let s = self.session.clone();
+        let d = self
+            .handle
+            .spawn(async move { s.next_incoming_file().await })
+            .await
+            .ok()
+            .flatten()?;
+        Some(Arc::new(IncomingFile {
+            name: d.name.clone(),
+            size: d.size,
+            down: Arc::new(tokio::sync::Mutex::new(Some(d))),
+            cancelled: Arc::default(),
+            cancel: Arc::default(),
+            received: Arc::default(),
             handle: self.handle.clone(),
         }))
     }

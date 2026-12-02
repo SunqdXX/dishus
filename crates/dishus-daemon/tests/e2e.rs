@@ -1471,3 +1471,176 @@ async fn phone_core_reports_file_send_off() {
     assert_eq!(e.to_string(), "file sending is off on this PC");
     assert!(!pc.files_dir().exists());
 }
+
+// ---------- PC to phone: `dishus send` (control socket) -> phone core ----------
+
+/// Runs the daemon's `dishus send` handler on an in-memory pipe; returns our end of it.
+fn dishus_send(pc: &Pc, path: &std::path::Path) -> tokio::io::DuplexStream {
+    let (ours, mut theirs) = tokio::io::duplex(64 * 1024);
+    let (state, path) = (pc.state.clone(), path.to_string_lossy().into_owned());
+    tokio::spawn(async move {
+        let _ = dishus_daemon::ipc::send_file(&state, path, &mut theirs).await;
+    });
+    ours
+}
+
+/// Reads `dishus send` replies up to the final one; returns (largest progress seen, final).
+async fn send_result(s: &mut tokio::io::DuplexStream) -> (u64, dishus_proto::ipc::IpcResponse) {
+    use dishus_proto::ipc::{IpcResponse, MAX_IPC_FRAME};
+    let mut most = 0;
+    loop {
+        let r: IpcResponse = timeout(Duration::from_secs(10), read_frame(s, MAX_IPC_FRAME))
+            .await
+            .expect("an answer")
+            .unwrap();
+        match r {
+            IpcResponse::Progress { sent, .. } => most = most.max(sent),
+            r => return (most, r),
+        }
+    }
+}
+
+fn test_file(dir: &tempfile::TempDir, name: &str, len: u32) -> (std::path::PathBuf, Vec<u8>) {
+    let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+    let p = dir.path().join(name);
+    std::fs::write(&p, &data).unwrap();
+    (p, data)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pc_sends_a_file_to_the_phone() {
+    use dishus_proto::ipc::IpcResponse;
+    let pc = Pc::start().await;
+    let ph = phone().await;
+    let paired = ph.pair(&pc.pairing_link(), "Pixel").await.unwrap();
+    let s = connect(&ph, &paired).await.unwrap();
+    wait_for(|| pc.state.files_outbox().is_some()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, data) = test_file(&dir, "report.pdf", 3_000_000);
+
+    let mut cli = dishus_send(&pc, &path);
+    let mut d = s.next_incoming_file().await.expect("an offer");
+    assert_eq!((d.name.as_str(), d.size), ("report.pdf", data.len() as u64));
+    d.accept().await.unwrap();
+    let mut got = Vec::new();
+    while let Some(c) = d.read().await.unwrap() {
+        got.extend_from_slice(&c);
+    }
+    assert_eq!(got, data, "byte for byte");
+    // the phone saved it under a new name (it already had one): the PC hears that name
+    d.saved("report (1).pdf").await.unwrap();
+    let (most, end) = send_result(&mut cli).await;
+    assert!(most <= data.len() as u64);
+    assert_eq!(
+        end,
+        IpcResponse::Ok("saved on Pixel as report (1).pdf".into())
+    );
+
+    // input still flows afterwards
+    s.send(ClientMsg::MouseMove { dx: 2, dy: 2 }).unwrap();
+    wait_for(|| pc.input.log().iter().any(|l| l == "move 2 2")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_declines_or_cancels_a_file_from_the_pc() {
+    use dishus_proto::files::FileRefusal;
+    use dishus_proto::ipc::IpcResponse;
+    let pc = Pc::start().await;
+    let ph = phone().await;
+    let paired = ph.pair(&pc.pairing_link(), "Pixel").await.unwrap();
+    let s = connect(&ph, &paired).await.unwrap();
+    wait_for(|| pc.state.files_outbox().is_some()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = test_file(&dir, "big.iso", 4_000_000);
+
+    let mut cli = dishus_send(&pc, &path);
+    let d = s.next_incoming_file().await.unwrap();
+    d.decline(FileRefusal::Declined).await.unwrap();
+    assert_eq!(
+        send_result(&mut cli).await.1,
+        IpcResponse::Error("declined on the phone".into())
+    );
+
+    let mut cli = dishus_send(&pc, &path);
+    let d = s.next_incoming_file().await.unwrap();
+    d.decline(FileRefusal::NoSpace).await.unwrap();
+    assert_eq!(
+        send_result(&mut cli).await.1,
+        IpcResponse::Error("not enough free space on the phone".into())
+    );
+
+    // accepted, then cancelled on the phone halfway
+    let mut cli = dishus_send(&pc, &path);
+    let mut d = s.next_incoming_file().await.unwrap();
+    d.accept().await.unwrap();
+    d.read().await.unwrap().expect("some data");
+    d.cancel();
+    assert_eq!(
+        send_result(&mut cli).await.1,
+        IpcResponse::Error("cancelled on the phone".into())
+    );
+
+    // the next file still goes through
+    let (small, data) = test_file(&dir, "small.txt", 10);
+    let mut cli = dishus_send(&pc, &small);
+    let mut d = s.next_incoming_file().await.unwrap();
+    d.accept().await.unwrap();
+    assert_eq!(d.read().await.unwrap().unwrap().to_vec(), data);
+    assert!(d.read().await.unwrap().is_none());
+    d.saved("small.txt").await.unwrap();
+    assert!(matches!(send_result(&mut cli).await.1, IpcResponse::Ok(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_on_dishus_send_cancels_on_the_phone() {
+    let pc = Pc::start().await;
+    let ph = phone().await;
+    let paired = ph.pair(&pc.pairing_link(), "Pixel").await.unwrap();
+    let s = connect(&ph, &paired).await.unwrap();
+    wait_for(|| pc.state.files_outbox().is_some()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = test_file(&dir, "movie.mkv", 8_000_000);
+
+    let cli = dishus_send(&pc, &path);
+    let mut d = s.next_incoming_file().await.unwrap();
+    d.accept().await.unwrap();
+    d.read().await.unwrap().expect("some data");
+    drop(cli); // `dishus send` killed
+    // a phone on a real link reads slower than localhost sends: let the PC notice first
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let err = timeout(Duration::from_secs(5), async {
+        loop {
+            match d.read().await {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("the whole file arrived"),
+                Err(e) => break e,
+            }
+        }
+    })
+    .await
+    .expect("the phone hears about it");
+    assert_eq!(err.to_string(), "cancelled on the PC");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dishus_send_without_a_phone_or_a_file() {
+    use dishus_proto::ipc::IpcResponse;
+    let pc = Pc::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = test_file(&dir, "a.txt", 3);
+    let mut cli = dishus_send(&pc, &path);
+    match send_result(&mut cli).await.1 {
+        IpcResponse::Error(e) => assert!(e.starts_with("no phone connected"), "{e}"),
+        r => panic!("{r:?}"),
+    }
+    let mut cli = dishus_send(&pc, std::path::Path::new("relative.txt"));
+    assert_eq!(
+        send_result(&mut cli).await.1,
+        IpcResponse::Error("need an absolute path".into())
+    );
+    let mut cli = dishus_send(&pc, dir.path());
+    match send_result(&mut cli).await.1 {
+        IpcResponse::Error(e) => assert!(e.ends_with("is not a file"), "{e}"),
+        r => panic!("{r:?}"),
+    }
+}
