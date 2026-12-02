@@ -1,0 +1,78 @@
+# Maintainer: DiShus contributors
+pkgname=dishus-git
+_pkgname=dishus
+pkgver=0.32.r0.g0000000
+pkgrel=1
+pkgdesc="Control this Linux PC from your Android phone: screen, sound, keyboard and mouse, peer-to-peer (git)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/SunqdXX/dishus"
+license=('MIT OR Apache-2.0')
+depends=(
+  'glibc' 'libgcc' 'glib2'
+  'gstreamer'                # linked; coreelements
+  'gst-plugins-base-libs'    # linked; appsink, videoconvert/scale, audioconvert/resample
+  'gst-plugins-base'         # opusenc: the PC's sound
+  'gst-plugin-pipewire'      # pipewiresrc: screen and sound capture
+  'gst-plugins-bad-libs'     # h264parse; nvcodec (NVENC, cudascale)
+  'pipewire' 'xdg-desktop-portal'
+)
+optdepends=(
+  'nvidia-utils: NVENC hardware encoding'
+  'gst-plugin-va: VA-API hardware encoding (Intel/AMD)'
+  'libva-mesa-driver: VA-API driver for AMD'
+  'intel-media-driver: VA-API driver for Intel'
+  'gst-plugins-ugly: x264 software encoder fallback'
+  'gst-plugins-bad: openh264 software encoder fallback'
+  'gst-plugins-good: X11 capture fallback (ximagesrc)'
+  'xdg-desktop-portal-hyprland: screen capture on Hyprland'
+  'xdg-desktop-portal-gnome: screen capture on GNOME and niri'
+  'xdg-desktop-portal-kde: screen capture on KDE Plasma'
+)
+makedepends=('cargo' 'git')
+provides=('dishus')
+conflicts=('dishus')
+install=dishus.install
+source=("$_pkgname::git+$url.git")
+sha256sums=('SKIP')
+options=('!lto')
+_src="$_pkgname"
+
+pkgver() {
+  cd "$_src"
+  # last release tag (v0.32) + commits since + hash
+  git describe --long --tags --match 'v[0-9]*' | sed 's/^v//; s/-\([0-9]*\)-g/.r\1.g/'
+}
+
+prepare() {
+  cd "$_src"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_src"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p dishus-daemon -p dishus-cli
+}
+
+check() {
+  cd "$_src"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  # the end-to-end tests use loopback only: no relays, DNS, GPU or /dev/uinput
+  cargo test --frozen --release -p dishus-proto -p dishus-daemon -p dishus-cli
+}
+
+package() {
+  cd "$_src"
+  install -Dm755 target/release/dishus-daemon "$pkgdir/usr/bin/dishus-daemon"
+  install -Dm755 target/release/dishus "$pkgdir/usr/bin/dishus"
+  install -Dm755 packaging/hyprland/dishus-share-picker "$pkgdir/usr/bin/dishus-share-picker"
+  install -Dm644 packaging/systemd/dishus.service "$pkgdir/usr/lib/systemd/user/dishus.service"
+  # not active until `dishus setup-input` copies it to /etc (see the rule's comment for why)
+  install -Dm644 packaging/udev/70-dishus-uinput.rules "$pkgdir/usr/share/dishus/70-dishus-uinput.rules"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/dishus/README.md"
+  install -Dm644 docs/SECURITY.md "$pkgdir/usr/share/doc/dishus/SECURITY.md"
+  install -Dm644 THIRD-PARTY.md "$pkgdir/usr/share/doc/dishus/THIRD-PARTY.md"
+  install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+}

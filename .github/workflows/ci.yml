@@ -34,6 +34,37 @@ jobs:
       - name: Daemon without platform features
         run: cargo test -p dishus-daemon --no-default-features
 
+  deb:
+    # The .deb, built where it is meant to run (Ubuntu 24.04's glibc), then installed with apt:
+    # that also proves the Depends line resolves.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p dishus-daemon -p dishus-cli
+      - name: Build the .deb
+        run: echo "DEB=$(packaging/deb/build-deb.sh)" >> "$GITHUB_ENV"
+      - name: Install it with apt, then run what it installed
+        run: |
+          dpkg-deb --info "$DEB"
+          sudo apt-get install -y "./$DEB"
+          dishus --help | grep -q setup-input
+          dishus setup-input --print | grep -q 'modprobe uinput'
+          test -f /usr/lib/systemd/user/dishus.service
+          sudo apt-get install -y --no-install-recommends gstreamer1.0-tools
+          for e in opusenc h264parse pipewiresrc audioconvert videoconvert appsink; do gst-inspect-1.0 "$e" >/dev/null || { echo "missing $e"; exit 1; }; done
+          timeout 60 dishus-daemon --doctor || true
+          sudo apt-get remove -y dishus
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dishus-deb
+          path: ${{ env.DEB }}
+
   windows:
     runs-on: windows-2025
     steps:

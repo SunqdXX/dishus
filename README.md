@@ -31,7 +31,6 @@ If you try one, open an issue.
 - **No login screen or boot.** DiShus runs inside your logged-in session. After a restart it
   starts only once you log in at the PC.
 - **No sound from Windows PCs.** Sound works with Linux PCs only.
-- **No file sending.**
 - **No iPhone.** Apple needs a $99/year developer account to install apps.
 - No Mac PC.
 - Windows: no video on PCs whose graphics have no video processor (for example without a GPU
@@ -91,6 +90,16 @@ your pairings; it can't be recovered). Tap **Scan QR** and scan the PC's code, t
 - **Sound (Linux PCs):** the speaker button plays the PC's sound on the phone, with a volume
   slider in quick settings. Off until you turn it on; while off, the PC records nothing. About
   0.1 s behind the picture. Needs 0.31 or newer on both sides.
+- **Files (beta), both ways.** Phone to PC: quick settings → "Send files to the PC"; they land
+  in the PC's Downloads/DiShus. Off on the PC until you set `enabled = true` under `[files]`
+  (see Settings). PC to phone: `dishus send FILE...` on the PC; the phone asks first and saves
+  into its Downloads/DiShus. Both ways show progress and can be cancelled, a file that's there
+  already is never replaced (the new one gets " (1)"), DiShus never opens a file, and an
+  unfinished file is deleted. Keep the remote screen open while sending.
+- **Screenshot and recording** (quick settings → Capture): a PNG of the PC screen, or an MP4
+  of the stream as it arrives (the picture isn't re-encoded), without the phone's buttons on
+  top. They stay in the app until you tap "Save to gallery". If the picture size changes
+  while recording, the recording continues in a new file.
 - **Lock screen:** if your logged-in session locks (idle or `loginctl lock-session`), the phone
   shows the lock screen and you can type your password from it. Tested only with Caelestia's lock
   on Hyprland; hyprlock, KDE, GNOME and other lockers are untested.
@@ -166,6 +175,10 @@ encoder = "auto"              # Linux: auto, nvenc, vaapi, vaapi-lp, x264, openh
                               # Windows: auto, nvenc, qsv, amf, hardware, software
 max_bitrate_kbps = 20000
 show_cursor = true
+
+[files]
+enabled = false               # true = accept files from paired phones into Downloads/DiShus
+max_file_mb = 2048            # largest file accepted from the phone
 ```
 
 Restart after editing: `systemctl --user restart dishus`, or on Windows open the installer again.

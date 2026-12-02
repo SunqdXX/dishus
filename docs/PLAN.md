@@ -291,6 +291,72 @@ font size 130 % and Bold text on: home, settings, remote screen, stream sheet. N
 in screenshots: the lock screen (always screenshot-protected), landscape after the restyle,
 the PC symbol (installed, needs one look after unlock).
 
+Log noise (owner's answer, 2026-12-02): the "authentication failed" warning is no longer printed
+line by line; `lognoise.rs` counts it and logs one INFO line per hour when it isn't zero ("N
+unauthenticated packets dropped in the last 60 min ..."), so a spike still shows. Same words at
+another level or from another target still print (unit test).
+
+4. File send, both directions (beta). Phone to PC came from the `file-send` branch; PC to
+phone is new: `dishus send FILE...` on the PC (progress line, Ctrl-C cancels on both sides),
+the phone asks (name, size, 60 s, then declined), saves into Downloads/DiShus through
+MediaStore (no storage permission; hidden until complete; MediaStore numbers a taken name, so
+nothing is overwritten), refuses with a reason above 4 GB or when less than 1 GB would stay
+free, and offers Open. A glass bar over the picture shows either direction with Cancel; both
+sides say "beta". Tested (temp daemon, test picture, Fold7, 2026-12-02/03): PC to phone 50 MB
+at ~10 MB/s, same sha256 on both sides; the same name again became "test-50mb (1).bin";
+Cancel on the phone, Ctrl-C on the PC and Decline each ended cleanly with no file and no
+hidden pending entry left; phone to PC 50 MB, same sha256, again became "(1)", Cancel left no
+partial file. Found and fixed on the phone: the picker is another app, Android paused DiShus
+while it was open and the PC ended the session after ~30 s ("session ended (Timeout)"); the
+send then failed at once with "Not connected". It now waits up to 20 s for the reconnect (one
+retest: session dropped in the picker, reconnected, file arrived intact). Plus e2e tests for
+PC to phone, decline, cancel and Ctrl-C (all workspace tests pass).
+
+4b. Capture for demo videos (owner's addition). In the stream sheet: Screenshot (PNG of the
+decoded frame at the stream's size, read from the picture's TextureView, so no status pill,
+keyboard or other phone UI) and Record (H.264 straight into MP4 with MediaMuxer, no
+re-encode; starts at a keyframe, asking the PC for one; REC dot, timer and Stop over the
+picture). Files stay in the app's own folder; the result dialog offers "Save to gallery"
+(MediaStore: Pictures/DiShus, Movies/DiShus). Size change while recording: the file is closed
+and the next one starts at the new size's first keyframe ("...-2.mp4"), because an MP4 video
+track has one size and players handle a change inside one file badly. Background, disconnect
+or storage under 300 MB stop and finish the file; the writer queue is bounded (900 samples)
+so a slow phone stops the recording instead of growing in memory. Tested on the Fold7:
+screenshot 2560x1440 (dialog and gallery entry: width 2560, height 1440); "Save to gallery"
+created Pictures/DiShus/...png; a 54 s recording in portrait and landscape with the keyboard
+shown and hidden, stopped by going to the background (no crash, file finished, 44 MB);
+1440p -> 720p -> 1440p while recording gave 3 files, matching the PC's 3 stream restarts.
+Not yet: PC sound in recordings. This phone's MP4 writer refuses Opus ("Failed to add the
+track"), so the first build saved video only and said so; the recorder now converts the PC's
+sound to AAC (the phone's own codecs, video untouched): built, not tested on the phone yet.
+Also not done yet: ffprobe of the MP4s on the PC (pulling files over adb breaks this phone's
+USB link twice, so they will go to the PC through DiShus's own file send), and the REC pill
+moved below the status pill (they touched at the owner's font size). Lab note: the lab's test
+picture is 2560x1440 but the test source reports 1920x1080 (`capture/worker.rs`), so "1080p"
+doesn't scale it in the lab; real screens report their real size.
+
+5. Easier install. `dishus setup-input` (Linux): when /dev/uinput isn't writable it shows a
+short script (udev rule with `uaccess`, `uinput` in modules-load.d, udev reload, `modprobe
+uinput`, re-trigger of the uinput device only), asks once and runs it with one `sudo`, then
+checks the device and says either "works now" (the daemon retries uinput by itself, no
+restart) or "log out and back in". `--print` only prints it, `--yes` skips the question; it
+refuses to run as root and refuses to guess without a terminal. `doctor` and `install.sh`
+point to it; README updated. Tests: 2 unit + 4 end-to-end with stand-in sudo/udevadm/modprobe
+and a temp root (one sudo, files and modes, the re-login message, "already set up" runs
+nothing, --print, no terminal). On this PC (uinput already works) it said "already set up"
+and changed nothing; the real sudo path has not run on a machine that needs it.
+AUR prep: `packaging/aur/dishus/` (stable, from the release tarball; pkgver and checksum to
+set at the next release) and `packaging/aur/dishus-git/` (version from `git describe`), both
+with a post-install message. Fixed a missing dependency: PC sound needs `opusenc`, which is in
+`gst-plugins-base`, not `-libs`. `check()` also runs the CLI tests. Tested: `makepkg` of the stable
+PKGBUILD on a `git archive` of HEAD (in target/lab, deleted after): built in 6 min 23 s, all
+138 tests in check() passed, the package holds dishus, dishus-daemon, dishus-share-picker, the
+user unit, the rule (not active), docs and licences, 17.6 MB installed. `namcap` isn't
+installed here, so no lint yet. Not installed with pacman (it would replace nothing, but it's
+the owner's system). .deb:
+`packaging/deb/build-deb.sh` (dpkg-deb only) plus a CI job that builds it on Ubuntu 24.04,
+installs it with apt and runs it; the binaries need glibc 2.39 (Ubuntu 24.04+, Debian 13+).
+
 ## File send, phone to PC (branch file-send 2026-11-14; merged into `next` 2026-12-02)
 
 Built on `audio-watchdog` (main plus the sound restart fix), nothing from `windows-sound`.
