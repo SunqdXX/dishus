@@ -212,6 +212,53 @@ namespace with a fresh GStreamer registry: doctor showed the Kali error before; 
 the daemon streams 1280x720 via nvenc (358 frames decoded by ffprobe). Not tested on Kali
 itself yet.
 
+1c. Windows on real hardware: see "Windows" at the top. `windows-sound` merged (owner, 2026-12-02).
+
+2. Stream quality (approved by the owner 2026-12-02). Symptom: when away from home the picture
+fell to the lowest quality and froze. The owner's service log (24 sessions since 2026-11-15):
+the size never changed (always 2560x1440), the bitrate sat at the 500 kbps floor in bad
+stretches, keyframe storms ("58 frames sent (20 key), 92 dropped, 43 stalled"), 10 of 25
+sessions ended in a timeout right after such bursts, 3 relay rate-limit warnings.
+Root causes, reproduced in the lab:
+- A frame dropped on a full link broke the reference chain and forced a keyframe, about 60x a
+  P-frame at 1440p (measured ~130 KB vs ~2 KB at 500 kbps). On 3 Mbit/s the PC sent 14 to 17
+  Mbit/s, nearly all keyframes that didn't fit.
+- The in-flight limit grew with the measured RTT, which includes our own queue: both grew
+  (80 ms link, 3.2 s RTT).
+- The bitrate fell 30 % per 500 ms and rose 15 % per 2 s, so it stayed at the floor.
+Fixes (`pacing.rs`, `abr.rs`, `session.rs`): the queue is bounded in bytes (base RTT = lowest
+RTT of 10 s); a keyframe is asked for only when the queue has room (re-asked every 250 ms);
+on congestion fps goes 60 -> 30 first, then the bitrate goes to what the link delivered (held
+while the queue drains); it probes up +15 %/s far below the rate where trouble started and
++4 %/s near it (forgotten after 10 s clean); picture size steps 1440 -> 1080 -> 720, never
+lower, only after 5 s below the size's minimum bitrate with fps already lowered, and back up
+after 20 s clean (doubling after a failed try); a frame is given up after 2 s (outage), not
+1 s; a size change keeps the sender and its queue. The per-second DEBUG line shows size,
+delivered rate, queue, base RTT and relay/direct.
+Numbers, LAB ONLY (loopback in a private user + network namespace shaped by `tc netem`, no
+sudo, nothing outside changed; busy 1440p test picture: detailed still + moving 720p area;
+`desktop_client` as the phone; `scripts/lab/net.sh`, 45 s each). Not measured on a phone,
+LAN, mobile data or relay yet.
+
+| Test | Before | After |
+|---|---|---|
+| 3 Mbit/s, 40 ms ("away") | 2.2 fps, 33 keyframes, frozen 37.2 of 44 s, at 500 kbps floor 44 s | 30.7 fps, 1 keyframe, 0 freezes, never at the floor, stayed 1440p |
+| 10 -> 1.5 Mbit/s at 15 s -> 10 at 30 s, 0.5 % loss, 30 ms | 11.6 fps, 44 keyframes, 19 freezes, frozen 24.7 s, longest 11.3 s | 2 runs: 25.1 / 25.3 fps, 6 / 6 keyframes, 5 / 6 freezes, frozen 6.7 / 8.0 s, longest 3.4 / 3.4 s |
+| no limit | 44.1 fps, 0 freezes | 48.7 to 49.3 fps, 0 freezes |
+
+(A freeze = no frame for 500 ms or more.) Left: a sudden drop still costs one freeze of about
+3.4 s while the video already in the network buffer drains. Earlier "after" runs varied (one
+had 3 freezes, 5.2 s); the table shows the final code.
+
+Unexplained log noise, checked read-only: 1,310 "Ignoring connection: accepting failed: ...
+authentication failed" warnings since 2026-11-15. They come from the QUIC library: the first
+(Initial) packet of a new connection fails its integrity check, before TLS and before the
+gate, and nothing is kept. 1,308 were not within 60 s of a session, so not the owner's phone
+(the app has no background connect); bursts of 1 to 3, median gap ~2 min, only while the PC
+is on. The gate refused no device in that time. The daemon keeps a fixed UDP port and uses
+port mapping (UPnP/NAT-PMP), so random internet probes are the likely source (unproven: the
+line has no address). No hardening needed for safety; the log level is the only issue.
+
 ## Next (none started; each needs the owner's go)
 
 1. Later (the owner postponed it on 2026-11-14): Windows video without a video processor, a
