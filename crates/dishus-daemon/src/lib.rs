@@ -15,6 +15,7 @@ pub mod doctor;
 pub mod gate;
 pub mod identity;
 pub mod ipc;
+pub mod lognoise;
 pub mod net;
 pub mod notify;
 pub mod pacing;

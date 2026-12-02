@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use tracing_subscriber::EnvFilter;
+use dishus_daemon::lognoise;
+use tracing_subscriber::{EnvFilter, prelude::*};
 
 use dishus_daemon::{
     backend::{CaptureProvider, InputSink, NoCapture, NullInput, TrackedInput},
@@ -187,9 +188,10 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|_| EnvFilter::new("info,iroh=warn,noq=warn,noq_proto=warn"))
     };
     #[cfg(not(windows))]
-    tracing_subscriber::fmt()
-        .with_env_filter(filter())
-        .with_target(false)
+    tracing_subscriber::registry()
+        .with(filter())
+        .with(tracing_subscriber::fmt::layer().with_target(false))
+        .with(lognoise::AuthNoise)
         .init();
 
     // Nothing we create should be readable by others.
@@ -201,11 +203,15 @@ async fn main() -> Result<()> {
     #[cfg(windows)]
     {
         let (log, _) = open_log(&paths)?;
-        tracing_subscriber::fmt()
-            .with_env_filter(filter())
-            .with_target(false)
-            .with_ansi(false)
-            .with_writer(std::sync::Mutex::new(log))
+        tracing_subscriber::registry()
+            .with(filter())
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_target(false)
+                    .with_ansi(false)
+                    .with_writer(std::sync::Mutex::new(log)),
+            )
+            .with(lognoise::AuthNoise)
             .init();
         tracing::info!("dishus-daemon {} starting", dishus_proto::VERSION);
     }
@@ -213,6 +219,7 @@ async fn main() -> Result<()> {
     // and two daemons must never share the control socket or write devices.toml together.
     let _instance = paths.lock_instance(std::time::Duration::from_secs(10))?;
     let cfg = Config::load(&paths)?;
+    lognoise::spawn_summary();
     let devices = DeviceStore::load(&paths)?;
     let key = identity::load_or_create(&paths)?;
     let (input, input_status, input_retrying) = make_input();

@@ -357,7 +357,8 @@ impl RunStats {
         self.keyframes += u64::from(key);
         self.bytes += len as u64;
         if let Some(us) = monotonic_us().and_then(|n| n.checked_sub(pts_us)) {
-            self.latency_ms.push(u32::try_from(us / 1000).unwrap_or(u32::MAX));
+            self.latency_ms
+                .push(u32::try_from(us / 1000).unwrap_or(u32::MAX));
         }
     }
 
