@@ -6,7 +6,7 @@ use std::{
     os::fd::{IntoRawFd, OwnedFd},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -138,6 +138,8 @@ pub struct Params {
 }
 
 pub struct Frame {
+    /// When the frame was captured, on CLOCK_MONOTONIC (µs). Until 0.32 this was when the
+    /// encoded frame left the pipeline (see [`capture_us`]); the wire format is unchanged.
     pub pts_us: u64,
     pub keyframe: bool,
     pub data: Vec<u8>,
@@ -296,8 +298,11 @@ fn start_one(
     };
     let sink = get("sink")?;
     let throttle = Arc::new(Throttle::new(p.fps));
+    // PTS of the first frame into the encoder (see `capture_us`); u64::MAX until then.
+    let first_in = Arc::new(AtomicU64::new(u64::MAX));
     {
         let t = throttle.clone();
+        let first = first_in.clone();
         get("rate")?
             .static_pad("src")
             .context("rate has no src pad")?
@@ -305,7 +310,16 @@ fn start_one(
                 let pts = info.buffer().and_then(|b| b.pts());
                 match pts {
                     Some(pts) if !t.admit(pts.useconds()) => gst::PadProbeReturn::Drop,
-                    _ => gst::PadProbeReturn::Ok,
+                    Some(pts) => {
+                        let _ = first.compare_exchange(
+                            u64::MAX,
+                            pts.nseconds(),
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        );
+                        gst::PadProbeReturn::Ok
+                    }
+                    None => gst::PadProbeReturn::Ok,
                 }
             });
     }
@@ -337,7 +351,7 @@ fn start_one(
                 // Blocking write to the daemon: back-pressure ends at the leaky queue above,
                 // which drops raw frames, so the encoded reference chain stays intact.
                 on_frame(Frame {
-                    pts_us: monotonic_us(s.upcast_ref(), buf.pts()),
+                    pts_us: capture_us(s.upcast_ref(), buf.pts(), first_in.load(Ordering::Acquire)),
                     keyframe: !buf.flags().contains(gst::BufferFlags::DELTA_UNIT),
                     data: map.as_slice().to_vec(),
                 });
@@ -423,6 +437,27 @@ fn monotonic_us(elem: &gst::Element, pts: Option<gst::ClockTime>) -> u64 {
             now.saturating_sub(age.useconds())
         }
         _ => now,
+    }
+}
+
+/// GStreamer's video encoder base class shifts timestamps so the first frame lands at
+/// 1000 hours (keeping DTS positive with reordering): `out = in + (1000 h - first_in)`.
+const ENCODER_MIN_PTS_NS: u64 = 1000 * 3600 * 1_000_000_000;
+
+/// A video buffer's capture time on CLOCK_MONOTONIC (µs). [`monotonic_us`] on the encoder's
+/// output PTS lands in the future (the 1000-hour shift), clamps the age to 0 and returns "now",
+/// i.e. when the frame left the pipeline; this undoes the shift with the first input PTS.
+fn capture_us(elem: &gst::Element, pts: Option<gst::ClockTime>, first_in_ns: u64) -> u64 {
+    let pts =
+        pts.map(|p| gst::ClockTime::from_nseconds(undo_encoder_shift(p.nseconds(), first_in_ns)));
+    monotonic_us(elem, pts)
+}
+
+fn undo_encoder_shift(out_ns: u64, first_in_ns: u64) -> u64 {
+    if out_ns >= ENCODER_MIN_PTS_NS && first_in_ns < ENCODER_MIN_PTS_NS {
+        out_ns - ENCODER_MIN_PTS_NS + first_in_ns
+    } else {
+        out_ns
     }
 }
 
@@ -628,6 +663,17 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_shift_is_undone() {
+        let h = ENCODER_MIN_PTS_NS;
+        // First input at 40 ms running time, this frame 500 ms later.
+        assert_eq!(undo_encoder_shift(h + 500_000_000, 40_000_000), 540_000_000);
+        // No shift (encoder without min-pts): unchanged.
+        assert_eq!(undo_encoder_shift(540_000_000, 40_000_000), 540_000_000);
+        // First input unknown: unchanged.
+        assert_eq!(undo_encoder_shift(h + 5, u64::MAX), h + 5);
+    }
 
     fn p(max_height: u16, src_size: Option<(u32, u32)>) -> Params {
         Params {

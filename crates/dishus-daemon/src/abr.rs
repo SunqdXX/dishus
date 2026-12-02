@@ -63,6 +63,10 @@ pub struct TickStats {
     pub rtt_ms: u32,
     pub sent_packets: u64,
     pub lost_packets: u64,
+    /// Capture to hand-off to the network of the sent frames, summed and worst (µs; Linux
+    /// only, stats log only).
+    pub age_sum_us: u64,
+    pub age_max_us: u64,
 }
 
 #[derive(Debug)]

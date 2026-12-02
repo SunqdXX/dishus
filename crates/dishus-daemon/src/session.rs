@@ -493,6 +493,10 @@ impl FrameSender {
             return;
         }
         self.key.satisfied();
+        if let Some(age) = frame_age_us(f.pts_us) {
+            self.stats.age_sum_us += age;
+            self.stats.age_max_us = self.stats.age_max_us.max(age);
+        }
         self.stats.sent += 1;
         self.stats.bytes += f.data.len() as u64;
         self.stats.keys_sent += u32::from(f.keyframe);
@@ -846,13 +850,15 @@ async fn video_task(
                     second.peak_inflight = second.peak_inflight.max(st.peak_inflight);
                     second.sent_packets += st.sent_packets;
                     second.lost_packets += st.lost_packets;
+                    second.age_sum_us += st.age_sum_us;
+                    second.age_max_us = second.age_max_us.max(st.age_max_us);
                     second_ticks += 1;
                     if second_ticks * abr::TICK_MS as u32 >= 1000 {
                         let s = std::mem::take(&mut second);
                         tracing::debug!(
                             "video 1s: target {} kbps {} fps, sent {} kbps {} frames ({} key), \
                              {} dropped, {} stalled, in flight {}/{}, rtt {} ms, \
-                             lost {}/{} packets",
+                             lost {}/{} packets, capture to send avg {} max {} ms",
                             abr.bitrate,
                             abr.fps,
                             s.bytes * 8 / (u64::from(second_ticks) * abr::TICK_MS), // bits per ms = kbit/s
@@ -864,7 +870,9 @@ async fn video_task(
                             sender.max_inflight,
                             selected_rtt(&conn).as_millis(),
                             s.lost_packets,
-                            s.sent_packets
+                            s.sent_packets,
+                            s.age_sum_us / u64::from(s.sent.max(1)) / 1000,
+                            s.age_max_us / 1000
                         );
                         second_ticks = 0;
                     }
@@ -903,6 +911,20 @@ async fn video_task(
             }
         }
     }
+}
+
+/// How long ago a frame with this `pts_us` was captured (both CLOCK_MONOTONIC on Linux).
+#[cfg(not(windows))]
+fn frame_age_us(pts_us: u64) -> Option<u64> {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    let now = u64::try_from(t.tv_sec).ok()? * 1_000_000 + u64::try_from(t.tv_nsec).ok()? / 1000;
+    now.checked_sub(pts_us)
+}
+
+/// Windows frame times use another clock: no age.
+#[cfg(windows)]
+fn frame_age_us(_: u64) -> Option<u64> {
+    None
 }
 
 #[cfg(test)]
