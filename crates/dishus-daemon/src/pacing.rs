@@ -80,11 +80,15 @@ pub const FLOOR_HEIGHT: u32 = 720;
 /// Ticks (500 ms) below the size's minimum bitrate, with fps already lowered, before stepping
 /// down: 5 s, longer than the queue takes to drain after a sudden drop (lab: 3 to 4 s).
 const DOWN_AFTER: u32 = 10;
-/// Clean ticks before trying the next size up: 20 s, doubling each time that size fails again
-/// soon (within [`UP_FAILED_WITHIN`]), up to 2 minutes.
-const UP_AFTER_MIN: u32 = 40;
+/// Clean ticks before trying the next size up: 8 s, doubling each time that size fails again
+/// soon (within [`UP_FAILED_WITHIN`]), up to 2 minutes. (20 s made a phone that switched from
+/// Wi-Fi to fast mobile data wait ~50 s for full size again.)
+const UP_AFTER_MIN: u32 = 16;
 const UP_AFTER_MAX: u32 = 240;
 const UP_FAILED_WITHIN: Duration = Duration::from_secs(20);
+/// No step down this soon after the stream starts: a new path (e.g. the phone just left Wi-Fi)
+/// stalls for a few seconds before it carries anything, which looks like a slow link.
+const START_GRACE: Duration = Duration::from_secs(8);
 
 #[derive(Debug)]
 pub struct ResLadder {
@@ -95,6 +99,7 @@ pub struct ResLadder {
     clean_ticks: u32,
     up_after: u32,
     last_up: Option<Instant>,
+    started: Option<Instant>,
 }
 
 impl ResLadder {
@@ -109,6 +114,7 @@ impl ResLadder {
             clean_ticks: 0,
             up_after: UP_AFTER_MIN,
             last_up: None,
+            started: None,
         }
     }
 
@@ -131,7 +137,8 @@ impl ResLadder {
         fps_lowered: bool,
     ) -> Option<u32> {
         let h = self.height();
-        if bitrate < min_kbps_for(h) && fps_lowered {
+        let started = *self.started.get_or_insert(now);
+        if bitrate < min_kbps_for(h) && fps_lowered && now.duration_since(started) >= START_GRACE {
             self.low_ticks += 1;
         } else {
             self.low_ticks = 0;
@@ -212,7 +219,8 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(changed, Some((19, 1080)));
+        // ticks only count after START_GRACE (8 s = tick 16), then DOWN_AFTER (10) of them
+        assert_eq!(changed, Some((25, 1080)));
         assert_eq!(l.cap(), Some(1080));
         for i in 16..40 {
             l.tick(at(i), 600, true, true);
