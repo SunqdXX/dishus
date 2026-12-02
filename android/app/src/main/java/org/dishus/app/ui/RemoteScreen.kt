@@ -43,6 +43,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -66,6 +70,23 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
     val ui by controller.ui.collectAsState()
     val bg by app.backgrounded.collectAsState()
     var sheet by remember { mutableStateOf(false) }
+    var filesWarning by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        app.pickerClosed()
+        controller.sendFiles(uris)
+    }
+    fun pickFiles() {
+        app.pickerOpening()
+        runCatching { picker.launch(arrayOf("*/*")) }.onFailure { app.pickerClosed() }
+    }
+    fun sendFiles() {
+        when {
+            ui.transfer != null -> {}
+            ui.filesInfo?.enabled != true -> controller.showNotice(FILES_OFF)
+            !app.prefs.filesWarned -> filesWarning = true
+            else -> pickFiles()
+        }
+    }
 
     // Never keep controlling the PC from a pocket: drop the session when backgrounded, release
     // everything, and reconnect (fast) when the app comes back.
@@ -133,6 +154,11 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
                 )
             }
+            ui.transfer?.let { t ->
+                TransferBar(
+                    t, Modifier.align(Alignment.BottomCenter).padding(bottom = if (landscape) 44.dp else 10.dp),
+                ) { if (t.fromPc) controller.cancelReceive() else controller.cancelSend() }
+            }
             if (landscape) {
                 KeyboardHandle(keyboardInLandscape, Modifier.align(Alignment.BottomCenter)) { keyboardInLandscape = it }
             }
@@ -144,10 +170,53 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
     }
 
     ui.notice?.let { n ->
+        val context = LocalContext.current
+        val open = ui.openUri
         AlertDialog(
             onDismissRequest = { controller.clearNotice() },
             text = { Text(n) },
             confirmButton = { TextButton(onClick = { controller.clearNotice() }) { Text("OK") } },
+            dismissButton = open?.let {
+                {
+                    TextButton(onClick = {
+                        controller.clearNotice()
+                        val view = android.content.Intent(android.content.Intent.ACTION_VIEW)
+                            .setDataAndType(open, ui.openMime)
+                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        runCatching { context.startActivity(view) }
+                            .onFailure { controller.showNotice("No app on this phone opens this kind of file.") }
+                    }) { Text("Open", color = P.secondary) }
+                }
+            },
+        )
+    }
+    ui.offer?.let { o ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("File from the PC") },
+            text = {
+                Column {
+                    Text("${o.name}\n${sizeText(o.size)}", color = P.label)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Saved in Downloads/DiShus; nothing is replaced. Only accept files you expect. Beta.",
+                        color = P.secondary, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { controller.answerOffer(true) }) { Text("Accept") } },
+            dismissButton = { TextButton(onClick = { controller.answerOffer(false) }) { Text("Decline", color = P.secondary) } },
+        )
+    }
+    if (filesWarning) {
+        AlertDialog(
+            onDismissRequest = { filesWarning = false },
+            title = { Text("Send files to the PC") },
+            text = { Text(FILES_WARNING, color = P.secondary) },
+            confirmButton = {
+                TextButton(onClick = { filesWarning = false; app.prefs.filesWarned = true; pickFiles() }) { Text("Choose files") }
+            },
+            dismissButton = { TextButton(onClick = { filesWarning = false }) { Text("Not now", color = P.secondary) } },
         )
     }
     if (ui.fatal) {
@@ -158,7 +227,12 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
             confirmButton = { TextButton(onClick = onExit) { Text("Back") } },
         )
     }
-    if (sheet) QuickSettings(app, controller, onDismiss = { sheet = false }, onDisconnect = { sheet = false; onExit() })
+    if (sheet) {
+        QuickSettings(
+            app, controller, onDismiss = { sheet = false }, onDisconnect = { sheet = false; onExit() },
+            onSendFiles = { sheet = false; sendFiles() },
+        )
+    }
 }
 
 /** Small pill above the bottom edge (clear of the system's home swipe): tap toggles the
@@ -186,7 +260,9 @@ private fun KeyboardHandle(shown: Boolean, modifier: Modifier, onChange: (Boolea
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QuickSettings(app: DishusApp, c: RemoteController, onDismiss: () -> Unit, onDisconnect: () -> Unit) {
+private fun QuickSettings(
+    app: DishusApp, c: RemoteController, onDismiss: () -> Unit, onDisconnect: () -> Unit, onSendFiles: () -> Unit,
+) {
     val ui by c.ui.collectAsState()
     var s by remember { mutableStateOf(app.prefs.stream) }
     var appSettings by remember { mutableStateOf(false) }
@@ -257,6 +333,13 @@ private fun QuickSettings(app: DishusApp, c: RemoteController, onDismiss: () -> 
                 )
             }
             Section {
+                if (ui.filesSupported) {
+                    ListRow(
+                        "Send files to the PC", value = "Beta", chevron = true, onClick = onSendFiles,
+                        subtitle = ui.filesInfo?.let { if (it.enabled) "Up to ${it.maxBytes.toLong() shr 20} MB each" else "Off on this PC" },
+                    )
+                    RowDivider()
+                }
                 ListRow("Release all keys", onClick = { c.releaseAll() })
                 RowDivider()
                 ListRow("App settings", chevron = true, onClick = { appSettings = true })
@@ -267,3 +350,43 @@ private fun QuickSettings(app: DishusApp, c: RemoteController, onDismiss: () -> 
     }
     if (appSettings) AppSettingsDialog(app) { appSettings = false }
 }
+
+/** A file on its way, over the bottom of the picture: name, progress, speed, Cancel. */
+@Composable
+private fun TransferBar(t: org.dishus.app.Transfer, modifier: Modifier, onCancel: () -> Unit) {
+    Column(modifier.padding(horizontal = 12.dp).fillMaxWidth().glass(P, RoundedCornerShape(16.dp)).padding(start = 14.dp, top = 8.dp, bottom = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                val pct = if (t.size > 0) (t.sent * 100 / t.size).toInt() else 100
+                val count = if (t.count > 1) "${t.index}/${t.count} · " else ""
+                Text(
+                    (if (t.fromPc) "From the PC · " else "To the PC · ") + count + t.name,
+                    color = P.label, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (!t.fromPc && t.sent >= t.size) "Saving on the PC…"
+                    else "$pct % of ${sizeText(t.size)} · ${"%.1f".format(t.mbPerSec)} MB/s · beta",
+                    color = P.secondary, style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            QuietButton("Cancel", color = P.accent, onClick = onCancel)
+        }
+        LinearProgressIndicator(
+            progress = { if (t.size > 0) t.sent.toFloat() / t.size else 1f },
+            modifier = Modifier.fillMaxWidth().padding(end = 14.dp, top = 4.dp),
+            color = P.label, trackColor = P.fill, drawStopIndicator = {},
+        )
+    }
+}
+
+private fun sizeText(bytes: Long) = if (bytes >= 1_000_000) "%.1f MB".format(bytes / 1e6) else "${(bytes + 999) / 1000} KB"
+
+private const val FILES_OFF =
+    "File sending is off on this PC. To turn it on, set enabled = true under [files] in DiShus's " +
+        "config.toml on the PC and restart DiShus."
+
+private const val FILES_WARNING =
+    "Files go to the Downloads/DiShus folder on the PC. DiShus never opens them and never " +
+        "replaces a file that is already there.\n\nOnly send files you trust: a file can harm the PC " +
+        "if someone opens it there. Keep this screen open until the transfer is done. Beta."

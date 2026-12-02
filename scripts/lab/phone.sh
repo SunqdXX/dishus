@@ -7,6 +7,8 @@ set -u
 BIN=$(readlink -f "$1"); D=$(readlink -f "$2"); mkdir -p "$D/cfg" "$D/state" "$D/r"; chmod 700 "$D"
 cd "$D"
 export XDG_CONFIG_HOME="$D/cfg" XDG_STATE_HOME="$D/state" XDG_RUNTIME_DIR=r
+# files from the phone land here, never in the real ~/Downloads
+export XDG_DOWNLOAD_DIR="$D/downloads"
 export DISHUS_TEST_SOURCE=1 DISHUS_INPUT="record:$D/input.log"
 export DISHUS_TEST_SOURCE_DESC="videotestsrc num-buffers=1 pattern=zone-plate kx2=40 ky2=24 ! video/x-raw,width=2560,height=1440 ! imagefreeze is-live=true ! video/x-raw,framerate=60/1 ! m. videotestsrc is-live=true pattern=smpte horizontal-speed=8 ! video/x-raw,width=1280,height=720,framerate=60/1 ! m. compositor name=m ! video/x-raw,width=2560,height=1440,framerate=60/1"
 export DISHUS_LOG="info,dishus_daemon::session=debug,dishus_daemon::abr=debug"

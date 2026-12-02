@@ -23,7 +23,10 @@ import kotlinx.coroutines.withContext
 import org.dishus.app.audio.AudioPlayer
 import org.dishus.app.input.Evdev
 import org.dishus.app.video.H264Decoder
+import org.dishus.app.data.PhoneDownloads
 import uniffi.dishus_core.ControlEvent
+import uniffi.dishus_core.DeclineReason
+import uniffi.dishus_core.IncomingFile
 import uniffi.dishus_core.DishusException
 import uniffi.dishus_core.FileSend
 import uniffi.dishus_core.FilesInfo
@@ -61,10 +64,20 @@ data class RemoteUi(
     val filesSupported: Boolean = false,
     val filesInfo: FilesInfo? = null,
     val transfer: Transfer? = null,
+    /** A file the PC offers, waiting for Accept or Decline. */
+    val offer: Offer? = null,
+    /** With [notice]: a received file the user can open. */
+    val openUri: android.net.Uri? = null,
+    val openMime: String? = null,
 )
 
-/** A file going to the PC. [index] counts from 1 of [count]. */
-data class Transfer(val name: String, val sent: Long, val size: Long, val index: Int, val count: Int, val mbPerSec: Double)
+/** A file going to the PC, or coming from it ([fromPc]). [index] counts from 1 of [count]. */
+data class Transfer(
+    val name: String, val sent: Long, val size: Long, val index: Int, val count: Int, val mbPerSec: Double,
+    val fromPc: Boolean = false,
+)
+
+data class Offer(val name: String, val size: Long)
 
 /**
  * Owns one remote session: connect with backoff, pump video into the decoder, surface control
@@ -165,6 +178,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                     val video = launch(decodeDispatcher) { quietly("video") { videoLoop(s) } }
                     val audio = launch(audioDispatcher) { quietly("audio") { audioLoop(s) } }
                     val stats = launch { quietly("stats") { statsLoop(s) } }
+                    val incoming = launch(Dispatchers.IO) { quietly("files in") { incomingLoop(s) } }
                     reason = try {
                         controlLoop(s)
                     } catch (e: CancellationException) {
@@ -172,7 +186,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                     } catch (e: Exception) {
                         "Error: ${e.message?.take(80)}"
                     }
-                    video.cancel(); audio.cancel(); stats.cancel()
+                    video.cancel(); audio.cancel(); stats.cancel(); incoming.cancel()
                 }
             } finally {
                 session = null
@@ -422,7 +436,95 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         }
     }
 
-    fun clearNotice() { _ui.value = _ui.value.copy(notice = null) }
+    // ---------- files (PC → phone, beta) ----------
+
+    private var offerReply: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+    private var receiving: IncomingFile? = null
+
+    fun answerOffer(accept: Boolean) { offerReply?.complete(accept) }
+
+    fun cancelReceive() { receiving?.cancel() }
+
+    private suspend fun incomingLoop(s: RemoteSession) {
+        while (true) {
+            val f = s.nextIncomingFile() ?: return
+            try { receive(f) } finally { f.destroy() }
+        }
+    }
+
+    /** One file from the PC: ask, then save into Downloads/DiShus; nothing is kept unless complete. */
+    private suspend fun receive(f: IncomingFile) {
+        val name = PhoneDownloads.cleanName(f.name())
+        val size = f.size().toLong()
+        when {
+            size > PhoneDownloads.MAX_BYTES -> {
+                runCatching { f.decline(DeclineReason.TooBig(PhoneDownloads.MAX_BYTES.toULong())) }
+                showNotice("The PC tried to send $name (${mb(size)}). Files from the PC can be up to ${PhoneDownloads.MAX_BYTES shr 20} MB.")
+                return
+            }
+            PhoneDownloads.freeBytes() - size < PhoneDownloads.SPARE_BYTES -> {
+                runCatching { f.decline(DeclineReason.NoSpace) }
+                showNotice("The PC tried to send $name (${mb(size)}), but there isn't enough free space on this phone.")
+                return
+            }
+        }
+        val reply = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        offerReply = reply
+        _ui.value = _ui.value.copy(offer = Offer(name, size))
+        val ok = try {
+            withTimeoutOrNull(60_000) { reply.await() } ?: false
+        } finally {
+            offerReply = null
+            _ui.value = _ui.value.copy(offer = null)
+        }
+        if (!ok) { runCatching { f.decline(DeclineReason.Declined) }; return }
+
+        f.accept()
+        val t = PhoneDownloads.create(app, name)
+        receiving = f
+        var complete = false
+        try {
+            val t0 = System.nanoTime()
+            var last = 0L
+            var got = 0L
+            _ui.value = _ui.value.copy(transfer = Transfer(name, 0, size, 1, 1, 0.0, fromPc = true))
+            t.out.use { out ->
+                while (true) {
+                    val c = f.read() ?: break
+                    out.write(c)
+                    got += c.size
+                    val now = System.nanoTime()
+                    if (now - last > 200_000_000L) {
+                        last = now
+                        val mbs = got / 1e6 / ((now - t0) / 1e9).coerceAtLeast(0.001)
+                        _ui.value = _ui.value.copy(transfer = Transfer(name, got, size, 1, 1, mbs, fromPc = true))
+                    }
+                }
+            }
+            complete = true
+            val saved = PhoneDownloads.publish(app, t)
+            runCatching { f.saved(saved) }
+            _ui.value = _ui.value.copy(
+                transfer = null, notice = "Saved in Downloads/DiShus as $saved", openUri = t.uri, openMime = t.mime,
+            )
+        } catch (e: Exception) {
+            PhoneDownloads.discard(app, t)
+            if (complete) runCatching { f.failed() } else f.cancel()
+            val why = when {
+                e is java.io.IOException && PhoneDownloads.freeBytes() < (64L shl 20) -> "the phone's storage is full"
+                e is DishusException -> e.message ?: "failed"
+                else -> e.message ?: "failed"
+            }
+            _ui.value = _ui.value.copy(transfer = null, notice = "$name from the PC wasn't saved: $why.")
+            if (e is CancellationException) throw e
+        } finally {
+            receiving = null
+        }
+    }
+
+    private fun mb(bytes: Long) = if (bytes >= 1_000_000) "%.1f MB".format(bytes / 1e6) else "${(bytes + 999) / 1000} KB"
+
+    fun clearNotice() { _ui.value = _ui.value.copy(notice = null, openUri = null, openMime = null) }
 
     fun showNotice(text: String) { _ui.value = _ui.value.copy(notice = text) }
 
