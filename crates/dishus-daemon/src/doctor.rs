@@ -101,6 +101,16 @@ pub enum Need {
     CpuEncoder,
 }
 
+/// NVIDIA's NVRTC library, which GStreamer needs for `cudascale` (checked on Arch: `cuda` owns
+/// libnvrtc; Debian/Kali: `libnvrtc12`, non-free).
+fn nvrtc_package(distro: Distro) -> Option<&'static str> {
+    match distro {
+        Distro::Arch => Some("cuda"),
+        Distro::Debian => Some("libnvrtc12 (non-free)"),
+        _ => None,
+    }
+}
+
 /// Packages that provide `need` on `distro` (empty: no known package).
 pub fn packages(distro: Distro, need: Need) -> &'static [&'static str] {
     use {Distro::*, Gpu::*, Need::*};
@@ -248,6 +258,15 @@ pub fn run() -> i32 {
             }
         };
         println!("  {line}");
+        if enc == Encoder::Nvenc && missing.is_empty() && !pipeline::nvenc_gpu_scaling() {
+            println!(
+                "     note: no GPU scaling (cudascale missing: GStreamer only offers it when \
+                 NVIDIA's NVRTC library is installed). Smaller resolutions are scaled on the CPU."
+            );
+            if let Some(pkg) = nvrtc_package(distro) {
+                println!("     For GPU scaling (optional, large): install {pkg}");
+            }
+        }
     }
     for g in &gpus {
         if !g.encoders().iter().any(|e| works.contains(e)) {

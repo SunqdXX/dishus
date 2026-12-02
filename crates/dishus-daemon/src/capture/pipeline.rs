@@ -187,6 +187,15 @@ fn scale_caps(p: &Params) -> String {
     }
 }
 
+/// Whether NVENC can scale on the GPU. GStreamer's nvcodec plugin registers `cudascale` only
+/// when NVIDIA's NVRTC library (part of the CUDA toolkit, not of the driver) loads; without it
+/// the scaling runs on the CPU in front of NVENC.
+pub fn nvenc_gpu_scaling() -> bool {
+    ["cudaupload", "cudascale"]
+        .iter()
+        .all(|f| gst::ElementFactory::find(f).is_some())
+}
+
 fn encoder_desc(enc: Encoder, p: &Params) -> String {
     let kbps = p.bitrate_kbps;
     let scale = scale_caps(p);
@@ -195,6 +204,11 @@ fn encoder_desc(enc: Encoder, p: &Params) -> String {
         // GPU; that avoids loading NVRTC (cudaconvertscale), which costs ~100 MB of RSS.
         Encoder::Nvenc if scale.is_empty() => format!(
             "videoconvert ! nvh264enc name=enc preset=p1 tune=ultra-low-latency rc-mode=cbr bitrate={kbps} \
+             gop-size=-1 bframes=0 zerolatency=true rc-lookahead=0 repeat-sequence-header=true"
+        ),
+        Encoder::Nvenc if !nvenc_gpu_scaling() => format!(
+            "videoscale n-threads=0 ! video/x-raw{scale} ! videoconvert n-threads=0 ! \
+             nvh264enc name=enc preset=p1 tune=ultra-low-latency rc-mode=cbr bitrate={kbps} \
              gop-size=-1 bframes=0 zerolatency=true rc-lookahead=0 repeat-sequence-header=true"
         ),
         Encoder::Nvenc => format!(
