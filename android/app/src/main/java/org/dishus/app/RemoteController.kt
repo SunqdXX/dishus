@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import org.dishus.app.audio.AudioPlayer
 import org.dishus.app.input.Evdev
 import org.dishus.app.video.H264Decoder
+import org.dishus.app.video.Recorder
 import org.dishus.app.data.PhoneDownloads
 import uniffi.dishus_core.ControlEvent
 import uniffi.dishus_core.DeclineReason
@@ -38,6 +39,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 
 enum class ModState { OFF, STICKY, LOCKED }
 
+/** Recording stops below this much free space (and doesn't start below twice that). */
+private const val MIN_FREE_RECORDING = 300L shl 20
 private const val EXPIRED_MSG = "The pairing with this PC has expired. Run `dishus renew` on the PC, or pair again."
 private const val LOCKDOWN_MSG = "The PC is locked down (dishus kill). Waiting for `dishus unlock` on the PC…"
 
@@ -69,6 +72,10 @@ data class RemoteUi(
     /** With [notice]: a received file the user can open. */
     val openUri: android.net.Uri? = null,
     val openMime: String? = null,
+    /** With [notice]: screenshots or recordings in the app's folder, for "Save to gallery". */
+    val galleryFiles: List<java.io.File> = emptyList(),
+    /** Recording since (elapsedRealtime ms); null when not recording. */
+    val recordingSince: Long? = null,
 )
 
 /** A file going to the PC, or coming from it ([fromPc]). [index] counts from 1 of [count]. */
@@ -109,6 +116,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         // runLoop owns the session: cancelling it releases keys, closes and destroys the session
         // only after the video/stats children have stopped using it.
         sendJob?.cancel()
+        stopRecording()
         runJob?.cancel()
         mods.clear()
         publishMods()
@@ -190,6 +198,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                 }
             } finally {
                 session = null
+                if (recorder != null) stopRecording("the connection to the PC ended")
                 // Runs on cancellation too (stop/background): never leave keys held on the PC.
                 withContext(NonCancellable) {
                     runCatching { s.releaseAll() }
@@ -240,7 +249,10 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                     runCatching { app.core.recordRenewal(pcId, ev.expiresAt); app.persistVault() }
                 }
                 is ControlEvent.Notice -> _ui.value = _ui.value.copy(notice = ev.message)
-                is ControlEvent.AudioStarted -> Log.i("DishusAudio", "PC audio started: ${ev.sampleRate} Hz, ${ev.channels} ch")
+                is ControlEvent.AudioStarted -> {
+                    Log.i("DishusAudio", "PC audio started: ${ev.sampleRate} Hz, ${ev.channels} ch")
+                    audioSpec = Recorder.AudioSpec(ev.sampleRate.toInt(), ev.channels.toInt())
+                }
                 is ControlEvent.Closed -> return ev.reason
             }
         }
@@ -264,6 +276,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         var lastLog = System.currentTimeMillis()
         while (true) {
             val f = s.nextVideo() ?: return
+            recorder?.video(f.data, f.ptsUs.toLong(), f.keyframe)
             rx++; if (f.keyframe) keys++
             bytes += f.data.size
             val delayUs = android.os.SystemClock.elapsedRealtimeNanos() / 1000 - f.ptsUs.toLong()
@@ -313,6 +326,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
             while (true) {
                 val p = s.nextAudio() ?: return
                 if (!_ui.value.audioOn) continue // turned off; stragglers still in flight
+                recorder?.audio(p.data, p.ptsUs.toLong())
                 val pl = player ?: AudioPlayer(app).also { it.setVolume(app.prefs.audioVolume); player = it }
                 pl.play(p.seq.toLong(), p.ptsUs.toLong(), p.data, videoDelayUs)
             }
@@ -340,6 +354,12 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         while (true) {
             delay(1000)
             val files = s.files()
+            recorder?.let { r ->
+                when {
+                    r.error != null -> stopRecording()
+                    PhoneDownloads.freeBytes() < MIN_FREE_RECORDING -> stopRecording("the phone's storage is almost full")
+                }
+            }
             _ui.value = _ui.value.copy(
                 rttMs = s.rttMs().toLong(), path = s.path(),
                 filesSupported = files != null, filesInfo = files,
@@ -524,7 +544,107 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
 
     private fun mb(bytes: Long) = if (bytes >= 1_000_000) "%.1f MB".format(bytes / 1e6) else "${(bytes + 999) / 1000} KB"
 
-    fun clearNotice() { _ui.value = _ui.value.copy(notice = null, openUri = null, openMime = null) }
+    fun clearNotice() { _ui.value = _ui.value.copy(notice = null, openUri = null, openMime = null, galleryFiles = emptyList()) }
+
+    // ---------- capture: screenshot and recording, for demo videos ----------
+
+    @Volatile private var recorder: Recorder? = null
+    private var audioSpec = Recorder.AudioSpec(48_000, 2)
+    /** The picture's view, set by ScreenView: screenshots read the decoded frame from it. */
+    var textureView: android.view.TextureView? = null
+
+    private fun captureDir(type: String) = java.io.File(app.getExternalFilesDir(type), "DiShus").apply { mkdirs() }
+    private fun stamp() = java.text.SimpleDateFormat("yyyy-MM-dd-HHmmss", java.util.Locale.US).format(java.util.Date())
+
+    /** The current frame at the stream's own size, without anything the phone draws on top. */
+    fun screenshot() {
+        val (w, h) = _ui.value.width to _ui.value.height
+        val tv = textureView
+        if (tv == null || !_ui.value.connected || w <= 0 || h <= 0) { showNotice("There's no picture to capture yet."); return }
+        val bmp = runCatching { tv.getBitmap(w, h) }.getOrNull()
+        if (bmp == null) { showNotice("The picture couldn't be captured."); return }
+        scope.launch(Dispatchers.IO) {
+            val f = java.io.File(captureDir(android.os.Environment.DIRECTORY_PICTURES), "DiShus-${stamp()}.png")
+            try {
+                f.outputStream().use { if (!bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) throw java.io.IOException("PNG failed") }
+                _ui.value = _ui.value.copy(notice = "Screenshot saved in the app (${bmp.width}×${bmp.height}).", galleryFiles = listOf(f))
+            } catch (e: Exception) {
+                f.delete()
+                showNotice("The screenshot wasn't saved: " + (if (PhoneDownloads.freeBytes() < (64L shl 20)) "the phone's storage is full." else e.message))
+            } finally {
+                bmp.recycle()
+            }
+        }
+    }
+
+    fun startRecording() {
+        if (recorder != null || !_ui.value.connected) return
+        if (PhoneDownloads.freeBytes() < 2 * MIN_FREE_RECORDING) { showNotice("There isn't enough free space on the phone to record."); return }
+        recorder = Recorder(
+            captureDir(android.os.Environment.DIRECTORY_MOVIES), "DiShus-${stamp()}",
+            if (_ui.value.audioOn) audioSpec else null,
+        ) { _ui.value.width to _ui.value.height }
+        _ui.value = _ui.value.copy(recordingSince = android.os.SystemClock.elapsedRealtime())
+        // start now rather than at the PC's next keyframe
+        runCatching { session?.requestKeyframe() }
+    }
+
+    fun stopRecording(why: String? = null) {
+        val r = recorder ?: return
+        recorder = null
+        val since = _ui.value.recordingSince ?: android.os.SystemClock.elapsedRealtime()
+        _ui.value = _ui.value.copy(recordingSince = null)
+        scope.launch(Dispatchers.IO) {
+            val files = r.stop()
+            val secs = (android.os.SystemClock.elapsedRealtime() - since) / 1000
+            val problem = why ?: r.error
+            val text = buildString {
+                if (files.isEmpty()) append("Nothing was recorded")
+                else append("Recording saved in the app, %d:%02d".format(secs / 60, secs % 60))
+                if (files.size > 1) append(", in ${files.size} files: the picture size changed while recording")
+                append(".")
+                if (r.silent && files.isNotEmpty()) append(" No sound: this phone can't put the PC's sound into an MP4.")
+                if (problem != null) append(" Stopped because $problem.")
+            }
+            _ui.value = _ui.value.copy(notice = text, galleryFiles = files)
+        }
+    }
+
+    /** Copies captures into the phone's gallery (Pictures/DiShus, Movies/DiShus). */
+    fun saveToGallery(files: List<java.io.File>) {
+        scope.launch(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                showNotice("Saving to the gallery needs Android 10 or newer. The files stay in the app's folder."); return@launch
+            }
+            try {
+                for (f in files) {
+                    val png = f.name.endsWith(".png")
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, f.name)
+                        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, if (png) "image/png" else "video/mp4")
+                        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                            (if (png) android.os.Environment.DIRECTORY_PICTURES else android.os.Environment.DIRECTORY_MOVIES) + "/DiShus")
+                        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val coll = if (png) android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        else android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    val uri = app.contentResolver.insert(coll, values) ?: throw java.io.IOException("the gallery can't be written")
+                    try {
+                        app.contentResolver.openOutputStream(uri, "w")!!.use { out -> f.inputStream().use { it.copyTo(out) } }
+                        app.contentResolver.update(uri, android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                        }, null, null)
+                    } catch (e: Exception) {
+                        app.contentResolver.delete(uri, null, null)
+                        throw e
+                    }
+                }
+                showNotice(if (files.size == 1) "Saved to the gallery." else "${files.size} files saved to the gallery.")
+            } catch (e: Exception) {
+                showNotice("Not saved to the gallery: " + (if (PhoneDownloads.freeBytes() < (64L shl 20)) "the phone's storage is full." else e.message))
+            }
+        }
+    }
 
     fun showNotice(text: String) { _ui.value = _ui.value.copy(notice = text) }
 

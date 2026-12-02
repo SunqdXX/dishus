@@ -146,10 +146,12 @@ fun ScreenView(controller: RemoteController, videoW: Int, videoH: Int, pointerSp
                         var surface: Surface? = null
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                             surface = Surface(st).also { controller.attachSurface(it) }
+                            controller.textureView = this@apply
                         }
                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                             controller.attachSurface(null)
+                            if (controller.textureView === this@apply) controller.textureView = null
                             surface?.release(); surface = null
                             return true
                         }

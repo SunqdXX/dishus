@@ -154,6 +154,11 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
                 )
             }
+            ui.recordingSince?.let { since ->
+                RecordingPill(since, Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.displayCutout).padding(8.dp)) {
+                    controller.stopRecording()
+                }
+            }
             ui.transfer?.let { t ->
                 TransferBar(
                     t, Modifier.align(Alignment.BottomCenter).padding(bottom = if (landscape) 44.dp else 10.dp),
@@ -176,7 +181,14 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
             onDismissRequest = { controller.clearNotice() },
             text = { Text(n) },
             confirmButton = { TextButton(onClick = { controller.clearNotice() }) { Text("OK") } },
-            dismissButton = open?.let {
+            dismissButton = if (ui.galleryFiles.isNotEmpty()) {
+                {
+                    val files = ui.galleryFiles
+                    TextButton(onClick = { controller.clearNotice(); controller.saveToGallery(files) }) {
+                        Text("Save to gallery", color = P.secondary)
+                    }
+                }
+            } else open?.let {
                 {
                     TextButton(onClick = {
                         controller.clearNotice()
@@ -231,6 +243,8 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
         QuickSettings(
             app, controller, onDismiss = { sheet = false }, onDisconnect = { sheet = false; onExit() },
             onSendFiles = { sheet = false; sendFiles() },
+            onScreenshot = { sheet = false; controller.screenshot() },
+            onRecord = { sheet = false; if (ui.recordingSince == null) controller.startRecording() else controller.stopRecording() },
         )
     }
 }
@@ -262,6 +276,7 @@ private fun KeyboardHandle(shown: Boolean, modifier: Modifier, onChange: (Boolea
 @Composable
 private fun QuickSettings(
     app: DishusApp, c: RemoteController, onDismiss: () -> Unit, onDisconnect: () -> Unit, onSendFiles: () -> Unit,
+    onScreenshot: () -> Unit, onRecord: () -> Unit,
 ) {
     val ui by c.ui.collectAsState()
     var s by remember { mutableStateOf(app.prefs.stream) }
@@ -332,6 +347,19 @@ private fun QuickSettings(
                     },
                 )
             }
+            Section(
+                "Capture",
+                footer = "Saved at the stream's size, without the phone's buttons. Recordings keep the PC's " +
+                    "sound when it's on. Files stay in the app until you save them to the gallery.",
+            ) {
+                ListRow("Screenshot", enabled = ui.connected, onClick = onScreenshot)
+                RowDivider()
+                ListRow(
+                    if (ui.recordingSince == null) "Record" else "Stop recording",
+                    enabled = ui.connected || ui.recordingSince != null, onClick = onRecord,
+                    destructive = ui.recordingSince != null,
+                )
+            }
             Section {
                 if (ui.filesSupported) {
                     ListRow(
@@ -390,3 +418,21 @@ private const val FILES_WARNING =
     "Files go to the Downloads/DiShus folder on the PC. DiShus never opens them and never " +
         "replaces a file that is already there.\n\nOnly send files you trust: a file can harm the PC " +
         "if someone opens it there. Keep this screen open until the transfer is done. Beta."
+
+/** Shown while recording: a clay dot, the time, and Stop. */
+@Composable
+private fun RecordingPill(since: Long, modifier: Modifier, onStop: () -> Unit) {
+    var now by remember { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(since) {
+        while (true) { now = android.os.SystemClock.elapsedRealtime(); kotlinx.coroutines.delay(500) }
+    }
+    val secs = ((now - since) / 1000).coerceAtLeast(0)
+    Row(modifier.glass(P).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).background(P.accent, CircleShape))
+        Text(
+            "REC  %d:%02d".format(secs / 60, secs % 60), color = P.label,
+            style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 8.dp),
+        )
+        QuietButton("Stop", color = P.label, onClick = onStop)
+    }
+}
