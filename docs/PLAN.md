@@ -25,13 +25,12 @@ installed over 0.31 on the owner's phone (pairings kept); the tarball's `install
 owner's PC (Hyprland) restarted the service, and the phone showed picture, keyboard, mouse and
 sound; the exe in the Windows VM installed, paired and typed (no video there, as known).
 Windows on real hardware (owner, reported 2026-12-02): tested by the owner on real hardware,
-including sound. No numbers were recorded. Windows sound exists only on branch
-`windows-sound` (not in 0.32), so which build that was is still to be confirmed.
+including sound. No numbers were recorded. Windows sound was only on branch `windows-sound`
+(not in 0.32); merged into `next` on 2026-12-02 by the owner's decision.
 Untested in 0.32: `pair`/`setup-capture` on a real X11
 desktop, multi-monitor X11, LightDM/GDM, keyboard/mouse on X11.
 
-Open: file send (branch `file-send`, needs the phone test), Windows sound (branch
-`windows-sound`, needs a real Windows PC), the audio capture glitch (the restart is a
+Open: file send (branch `file-send`, needs the phone test), the audio capture glitch (the restart is a
 workaround; the PC capture still drops to ~37 packets/s now and then), back-to-back sessions
 on Windows (below). Login mode is parked (branch `login-mode`).
 
@@ -95,8 +94,7 @@ median 68 ms; video fps median 31, 17 PC drops, 3 keyframes, longest gap 2.9 s (
 during the run). The app RTT median was 5 ms, so most of that run was probably on Wi-Fi:
 it does not prove video is unaffected on a real mobile link.
 
-Not done: Windows sound (on the branch windows-sound, waiting for a real Windows PC);
-following a changed default output on Linux is untested.
+Not done: following a changed default output on Linux is untested.
 
 ### Sound check and fix (2026-11-14)
 
@@ -119,6 +117,25 @@ log a warning with the timestamp jumps. Packet numbers carry on. e2e test with a
 to 30/s (fails without the fix). In real use on the owner's PC the warning fired ("only 37-38
 packets ... restarting it"), which confirms the PC capture as the cause, but it came back about
 20 s after each restart: the restart is a workaround, the cause inside the capture is still open.
+
+### Windows sound (branch windows-sound, merged into `next` 2026-12-02)
+
+The Windows worker has an "audio" mode: WASAPI loopback of the default output, converted by
+Windows to 48 kHz 16-bit stereo (fallback: the device's 48 kHz float mix format), 20 ms
+frames, libopus from the `opus` crate (built from source; Windows has no Opus encoder; about
+0.4 MB, BSD-3). A changed or removed default output restarts the capture on the new default.
+The restart loop is now shared by Linux and Windows (capture/audio_worker.rs); the Linux worker
+was rerun on it (test tone, 2 forced restarts, clean exit). The PCM framing is unit-tested on
+Linux. CI on the branch: all four jobs green on the first try (Windows build, clippy, tests).
+In the Windows VM (with a virtual sound card, `scripts/vm-add-sound.sh`), `desktop_client` as
+the phone: a continuous tone played in Windows arrived at 50.0 packets/s, 0 missing, 53 kbit/s;
+the built-in test tone 49.9/s, 0 missing; nothing playing about 3 packets/s. Windows accepted
+the 48 kHz stereo conversion, so the float fallback is untested. Not tested: the output device
+going away or the default changing (Windows refused to disable the VM's card), a real phone,
+real hardware (since then: tested by the owner on real hardware, see "Windows" above; no
+numbers recorded). Known gap: on
+Windows the audio and video timestamps use different clocks, so the phone's av_offset log is
+meaningless there (playback is not affected).
 
 ## X11 / XFCE capture fix (2026-11-14; released in 0.32)
 
