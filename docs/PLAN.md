@@ -24,7 +24,10 @@ update, README rewrite. Checked before publishing, with the files from the relea
 installed over 0.31 on the owner's phone (pairings kept); the tarball's `install.sh` on the
 owner's PC (Hyprland) restarted the service, and the phone showed picture, keyboard, mouse and
 sound; the exe in the Windows VM installed, paired and typed (no video there, as known).
-Untested in 0.32: the Windows exe on real hardware, `pair`/`setup-capture` on a real X11
+Windows on real hardware (owner, reported 2026-12-02): tested by the owner on real hardware,
+including sound. No numbers were recorded. Windows sound exists only on branch
+`windows-sound` (not in 0.32), so which build that was is still to be confirmed.
+Untested in 0.32: `pair`/`setup-capture` on a real X11
 desktop, multi-monitor X11, LightDM/GDM, keyboard/mouse on X11.
 
 Open: file send (branch `file-send`, needs the phone test), Windows sound (branch
@@ -158,6 +161,39 @@ lock screen, so the password can be typed from the phone. Tested only with caele
 Hyprland (`loginctl lock-session`); hyprlock, KDE, GNOME and other lockers are untested. No
 boot or login-screen support in main: login mode and an autologin + lock-at-start recipe were
 tried on branches and are parked, not installed, not recommended.
+
+## DiShus Desk: parked (owner, 2026-12-02)
+
+The PC-to-PC remote desktop prototype stays on local branch `desk` as it is (phases 1a to 2
+done there, see that branch's PLAN). Not merged, not shipped, no more work on it for now.
+Only the capture-time fix was ported to DiShus (below).
+
+## Next release (branch `next`, from 0.32)
+
+Owner's order (2026-12-02): 1 small fixes, 2 stream quality (diagnose first), 3 landscape
+mode on the phone, 4 file send as beta, 5 easier install and AUR prep. Report after 2 and 5.
+The lean dev profile and the RUSTSEC-2026-0543 ignore (chrono, Windows only, recheck
+2027-02-20) were taken over from `desk` so the CI audit passes.
+
+1a. Frame times. The `pts_us` the phone gets was when the encoded frame left the GStreamer
+pipeline: the encoder base class shifts PTS by (1000 h - first input PTS), and the conversion
+to CLOCK_MONOTONIC then saw a future time and returned "now". Fixed with the unit-tested
+function from `desk` (undo the shift with the first PTS into the encoder). Wire format and
+field unchanged, so the current phone app works as is; its delay and A/V numbers now include
+capture and encode time. The PC's per-second DEBUG line now shows capture-to-send. Measured
+(loopback, nvenc, test pattern, `desktop_client`): 0 ms before (the stamp was taken at the
+end), 2 ms avg / 2 to 5 ms max after. Windows frame times are untouched (other clock).
+
+1b. NVENC without `cudascale`. GStreamer's nvcodec registers `cudascale` / `cudaconvert`
+only when NVIDIA's NVRTC library loads; that is part of the CUDA toolkit, not the driver
+(Arch: `cuda`; Debian/Kali: `libnvrtc12`, non-free). Without it every NVENC stream below
+native size failed (`no element "cudascale"`) and DiShus fell back to x264; since 0.31 the
+phone's default resolution is its screen height, so that hit most sessions. Now NVENC scales
+on the CPU (`videoscale`) in that case. Reproduced here by hiding /opt/cuda in a user + mount
+namespace with a fresh GStreamer registry: doctor showed the Kali error before; after, its
+720p test encode passes, a note explains the missing GPU scaling and names the package, and
+the daemon streams 1280x720 via nvenc (358 frames decoded by ffprobe). Not tested on Kali
+itself yet.
 
 ## Next (none started; each needs the owner's go)
 
