@@ -326,12 +326,20 @@ screenshot 2560x1440 (dialog and gallery entry: width 2560, height 1440); "Save 
 created Pictures/DiShus/...png; a 54 s recording in portrait and landscape with the keyboard
 shown and hidden, stopped by going to the background (no crash, file finished, 44 MB);
 1440p -> 720p -> 1440p while recording gave 3 files, matching the PC's 3 stream restarts.
-Not yet: PC sound in recordings. This phone's MP4 writer refuses Opus ("Failed to add the
-track"), so the first build saved video only and said so; the recorder now converts the PC's
-sound to AAC (the phone's own codecs, video untouched): built, not tested on the phone yet.
-Also not done yet: ffprobe of the MP4s on the PC (pulling files over adb breaks this phone's
-USB link twice, so they will go to the PC through DiShus's own file send), and the REC pill
-moved below the status pill (they touched at the owner's font size). Lab note: the lab's test
+PC sound: this phone's MP4 writer refuses Opus ("Failed to add the track"), so the first build
+saved video only and said so; the recorder now converts the PC's sound to AAC on the phone
+(its own codecs; the video is still not re-encoded). Checked on the PC with ffprobe after
+sending the file there with DiShus itself (adb file pulls broke this phone's USB link twice):
+20.8 s recording, H.264 Constrained Baseline 2560x1440, 1144 frames (~55 fps), first packet a
+keyframe at 0.000; AAC-LC 48 kHz stereo, 20.69 s, mean -23.1 dB (not silence); full decode
+with no errors; same sha256 on phone and PC. The screenshot sent the same way: PNG 2560x1440,
+only the PC picture. A/V sync not measured (needs a test signal). The 3 files of the size
+change test were not ffprobed (they had no sound and were deleted in the cleanup). The REC
+pill now sits under the status pill in portrait (checked: no overlap).
+Cleanup 2026-12-03: test PC forgotten on the phone, test files deleted from the phone
+(Downloads, gallery, app folder), "Allow screenshots" off (app screenshots now black), temp
+daemon stopped and target/lab/phone deleted; the owner's dishus.service untouched.
+Small thing seen: "Forget sunqd?" doesn't say which one when two PCs share a name. Lab note: the lab's test
 picture is 2560x1440 but the test source reports 1920x1080 (`capture/worker.rs`), so "1080p"
 doesn't scale it in the lab; real screens report their real size.
 
