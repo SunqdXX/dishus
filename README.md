@@ -91,8 +91,8 @@ your pairings; it can't be recovered). Tap **Scan QR** and scan the PC's code, t
   slider in quick settings. Off until you turn it on; while off, the PC records nothing. About
   0.1 s behind the picture. Needs 0.31 or newer on both sides.
 - **Files (beta), both ways.** Phone to PC: quick settings → "Send files to the PC"; they land
-  in the PC's Downloads/DiShus. Off on the PC until you set `enabled = true` under `[files]`
-  (see Settings). PC to phone: `dishus send FILE...` on the PC; the phone asks first and saves
+  in the PC's Downloads/DiShus (to refuse them, set `enabled = false` under `[files]`, see
+  Settings). PC to phone: `dishus send FILE...` on the PC; the phone asks first and saves
   into its Downloads/DiShus. Both ways show progress and can be cancelled, a file that's there
   already is never replaced (the new one gets " (1)"), DiShus never opens a file, and an
   unfinished file is deleted. Keep the remote screen open while sending.
@@ -177,7 +177,7 @@ max_bitrate_kbps = 20000
 show_cursor = true
 
 [files]
-enabled = false               # true = accept files from paired phones into Downloads/DiShus
+enabled = true                # false = refuse files from the phone
 max_file_mb = 2048            # largest file accepted from the phone
 ```
 

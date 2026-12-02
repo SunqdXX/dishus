@@ -28,7 +28,8 @@ pub struct Config {
     pub files: FilesConfig,
 }
 
-/// Files sent from the phone. Off unless turned on here; restart the daemon after a change.
+/// Files sent from the phone. On by default; `enabled = false` turns it off. Restart the daemon
+/// after a change.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilesConfig {
@@ -41,7 +42,10 @@ pub struct FilesConfig {
 impl Default for FilesConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            // On by default (owner, 2026-12-03): only paired phones can send, files only go into
+            // Downloads/DiShus, are never opened and never replace anything. `enabled = false`
+            // turns it off.
+            enabled: true,
             max_file_mb: 2048,
         }
     }
@@ -205,11 +209,17 @@ mod tests {
     }
 
     #[test]
-    fn file_send_is_off_unless_turned_on() {
-        assert!(!Config::default().files.enabled);
-        let c: Config = toml::from_str("[files]\nenabled = true\n").unwrap();
-        assert!(c.files.enabled);
-        assert_eq!(c.files.max_bytes(), 2048 << 20);
+    fn file_send_is_on_unless_turned_off() {
+        assert!(Config::default().files.enabled, "on by default");
+        assert_eq!(Config::default().files.max_bytes(), 2048 << 20);
+        let c: Config = toml::from_str("[files]\nenabled = false\n").unwrap();
+        assert!(!c.files.enabled);
+        let c: Config = toml::from_str("[files]\nmax_file_mb = 10\n").unwrap();
+        assert!(
+            c.files.enabled,
+            "a [files] section without `enabled` keeps the default"
+        );
+        assert_eq!(c.files.max_bytes(), 10 << 20);
         let c: Config = toml::from_str("[files]\nmax_file_mb = 0\n").unwrap();
         assert!(c.validate().is_err());
     }

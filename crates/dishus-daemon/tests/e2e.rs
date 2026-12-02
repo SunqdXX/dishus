@@ -237,6 +237,15 @@ impl Pc {
         Self::start_inner(Duration::ZERO, None, true, FilesConfig::default()).await
     }
 
+    /// File send turned off in the PC's config (it's on by default).
+    async fn start_files_off() -> Self {
+        let files = FilesConfig {
+            enabled: false,
+            ..FilesConfig::default()
+        };
+        Self::start_inner(Duration::ZERO, None, false, files).await
+    }
+
     /// File send turned on, files up to `max_file_mb`.
     async fn start_files(max_file_mb: u64) -> Self {
         let files = FilesConfig {
@@ -1159,7 +1168,7 @@ fn saved(r: Option<FileResult>) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn files_are_refused_while_turned_off() {
-    let pc = Pc::start().await;
+    let pc = Pc::start_files_off().await;
     let (conn, info, _ep, _p) = raw_v3(&pc).await;
     assert!(
         matches!(info, ServerMsg::FilesInfo { enabled: false, .. }),
@@ -1495,7 +1504,7 @@ async fn phone_core_cancel_then_send_again_at_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_core_reports_file_send_off() {
-    let pc = Pc::start().await;
+    let pc = Pc::start_files_off().await;
     let ph = phone().await;
     let paired = ph.pair(&pc.pairing_link(), "Pixel").await.unwrap();
     let s = connect(&ph, &paired).await.unwrap();

@@ -47,7 +47,7 @@ impl Validate for FileOffer {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileRefusal {
-    /// `files.enabled = false` on the PC (the default).
+    /// `files.enabled = false` on the PC.
     Disabled,
     TooBig {
         max_bytes: u64,

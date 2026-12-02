@@ -1,6 +1,6 @@
 //! Receiving files from the phone (session/3). The rules:
 //!
-//! * only into one folder (`Downloads/DiShus`), only when `files.enabled` (off by default);
+//! * only into one folder (`Downloads/DiShus`), only when `files.enabled` (on by default);
 //! * the phone's name is cleaned up ([`clean_name`]) the same way on every OS;
 //! * nothing is ever overwritten: the data goes to a new `.part` file, which is moved to its
 //!   final name with a no-replace move; a taken name becomes `name (1).ext`, `name (2).ext`...;

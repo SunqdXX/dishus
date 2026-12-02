@@ -365,6 +365,13 @@ the owner's system). .deb:
 `packaging/deb/build-deb.sh` (dpkg-deb only) plus a CI job that builds it on Ubuntu 24.04,
 installs it with apt and runs it; the binaries need glibc 2.39 (Ubuntu 24.04+, Debian 13+).
 
+Files from the phone are on by default (owner, 2026-12-03): before, the PC refused them until
+`[files] enabled = true`, so the app's "Send files" row only said "off on this PC" for
+everyone. Only paired phones (which already control the keyboard) can send; files only go into
+Downloads/DiShus, are never opened or executable and never replace anything; `enabled = false`
+turns it off. Tests: config default and explicit off, and the two "turned off" e2e tests now
+set it off explicitly.
+
 ## File send, phone to PC (branch file-send 2026-11-14; merged into `next` 2026-12-02)
 
 Built on `audio-watchdog` (main plus the sound restart fix), nothing from `windows-sound`.

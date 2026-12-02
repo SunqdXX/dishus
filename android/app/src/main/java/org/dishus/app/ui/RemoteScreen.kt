@@ -416,7 +416,7 @@ private fun TransferBar(t: org.dishus.app.Transfer, modifier: Modifier, onCancel
 private fun sizeText(bytes: Long) = if (bytes >= 1_000_000) "%.1f MB".format(bytes / 1e6) else "${(bytes + 999) / 1000} KB"
 
 private const val FILES_OFF =
-    "File sending is off on this PC. To turn it on, set enabled = true under [files] in DiShus's " +
+    "File sending is turned off on this PC. To turn it on, set enabled = true under [files] in DiShus's " +
         "config.toml on the PC and restart DiShus."
 
 private const val FILES_WARNING =
