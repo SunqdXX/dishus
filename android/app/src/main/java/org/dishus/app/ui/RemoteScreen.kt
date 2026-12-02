@@ -155,7 +155,12 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
                 )
             }
             ui.recordingSince?.let { since ->
-                RecordingPill(since, Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.displayCutout).padding(8.dp)) {
+                // portrait: under the status pill (side by side they collide at large font sizes)
+                RecordingPill(
+                    since,
+                    if (landscape) Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.displayCutout).padding(8.dp)
+                    else Modifier.align(Alignment.TopEnd).padding(top = 64.dp, end = 8.dp),
+                ) {
                     controller.stopRecording()
                 }
             }
@@ -334,18 +339,18 @@ private fun QuickSettings(
             Section(
                 footer = if (ui.connected) null else "Connect to renew.",
             ) {
+                // title and expiry on one line, the two choices under it: fits large font sizes
                 ListRow(
                     "Renew pairing", subtitle = expiryText(ui.expiresAt).replaceFirstChar { it.uppercase() },
                     subtitleColor = if (soon) P.accent else null,
-                    trailing = {
-                        if (ui.connected) {
-                            PillButton("30 days") { c.renew(30) }
-                            Spacer(Modifier.width(8.dp))
-                            PillButton("6 months") { c.renew(180) }
-                            Spacer(Modifier.width(12.dp))
-                        }
-                    },
                 )
+                if (ui.connected) {
+                    Row(Modifier.padding(start = 10.dp, end = 16.dp, bottom = 8.dp)) {
+                        PillButton("30 days") { c.renew(30) }
+                        Spacer(Modifier.width(8.dp))
+                        PillButton("6 months") { c.renew(180) }
+                    }
+                }
             }
             Section(
                 "Capture",

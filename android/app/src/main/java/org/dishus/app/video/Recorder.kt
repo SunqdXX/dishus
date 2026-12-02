@@ -12,8 +12,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Records the stream as it arrives: the PC's H.264 frames, and its Opus sound when [audio] is
- * set, go into MP4 with MediaMuxer. Nothing is decoded or re-encoded.
+ * Records the stream as it arrives. The PC's H.264 frames go into MP4 with MediaMuxer as they
+ * are: the picture is never decoded or re-encoded. The PC's sound (Opus, when [audio] is set)
+ * is turned into AAC on the way, because Android's MP4 writer takes no Opus (seen on a Galaxy
+ * Z Fold7, Android 16); that uses the phone's own codecs, ~20 ms of sound at a time.
  *
  * Starts at the next keyframe. A keyframe with different parameter sets means the picture size
  * changed (the PC's size ladder, or another resolution chosen): the file is closed and the next
@@ -46,10 +48,11 @@ class Recorder(
     private var lastAudio = -1L
     private var part = 0
     private val done = mutableListOf<File>()
+    private var aac: AacConverter? = null
 
     @Volatile var error: String? = null
         private set
-    /** This phone's muxer took no Opus track: the recording has no sound. */
+    /** The sound couldn't be converted on this phone: the recording has no sound. */
     @Volatile var silent = false
         private set
     @Volatile var started = false
@@ -61,7 +64,7 @@ class Recorder(
 
     /** Finish the file; returns every file written (more than one after a size change). */
     fun stop(): List<File> {
-        runCatching { worker.submit { closePart() } }
+        runCatching { worker.submit { closePart(); aac?.release(); aac = null } }
         worker.shutdown()
         worker.awaitTermination(10, TimeUnit.SECONDS)
         return done.toList()
@@ -114,10 +117,20 @@ class Recorder(
         val m = muxer ?: return
         if (audioTrack < 0) return
         val t = ptsUs - t0
-        if (t < 0 || t <= lastAudio) return // before the first frame, or late / duplicate
-        lastAudio = t
-        val info = MediaCodec.BufferInfo().apply { set(0, data.size, t, 0) }
-        m.writeSampleData(audioTrack, ByteBuffer.wrap(data), info)
+        if (t < 0) return // before the first frame
+        val a = aac ?: return
+        try {
+            a.convert(data, t) { buf, info ->
+                if (info.presentationTimeUs > lastAudio) { // never backwards (a muxer rule)
+                    lastAudio = info.presentationTimeUs
+                    m.writeSampleData(audioTrack, buf, info)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("DishusRecord", "sound conversion failed: $e")
+            silent = true; audioTrack = -1
+            aac?.release(); aac = null
+        }
     }
 
     private fun openPart(ps: Pair<ByteArray, ByteArray>, ptsUs: Long) {
@@ -133,10 +146,12 @@ class Recorder(
         audioTrack = -1
         if (audio != null && !silent) {
             audioTrack = try {
-                m.addTrack(opusFormat(audio))
+                if (aac == null) aac = AacConverter(audio)
+                m.addTrack(aacFormat(audio))
             } catch (e: Exception) {
-                Log.w("DishusRecord", "no Opus in MP4 on this phone: $e")
+                Log.w("DishusRecord", "no sound in this recording: $e")
                 silent = true
+                aac?.release(); aac = null
                 -1
             }
         }
@@ -155,8 +170,91 @@ class Recorder(
         if (f != null) { if (ok && f.length() > 0) done += f else f.delete() }
     }
 
+    /** Opus packet in, AAC frames out (via PCM), on the recorder's thread. */
+    private class AacConverter(a: AudioSpec) {
+        private val dec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+        private val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        private val info = MediaCodec.BufferInfo()
+        private val bytesPerUs = a.sampleRate * a.channels * 2 / 1e6
+
+        init {
+            try {
+                dec.configure(opusFormat(a), null, null, 0)
+                enc.configure(
+                    MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, a.sampleRate, a.channels).apply {
+                        setInteger(MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                        setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
+                        setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024)
+                    },
+                    null, null, MediaCodec.CONFIGURE_FLAG_ENCODE,
+                )
+                dec.start(); enc.start()
+            } catch (e: Exception) {
+                release(); throw e
+            }
+        }
+
+        fun convert(opus: ByteArray, ptsUs: Long, out: (ByteBuffer, MediaCodec.BufferInfo) -> Unit) {
+            val i = dec.dequeueInputBuffer(20_000)
+            if (i < 0) return // decoder full: drop 20 ms rather than block the video
+            dec.getInputBuffer(i)!!.apply { clear(); put(opus) }
+            dec.queueInputBuffer(i, 0, opus.size, ptsUs, 0)
+            while (true) {
+                val o = dec.dequeueOutputBuffer(info, 0)
+                if (o < 0) break
+                if (info.size > 0) toEncoder(dec.getOutputBuffer(o)!!, info.offset, info.size, info.presentationTimeUs)
+                dec.releaseOutputBuffer(o, false)
+            }
+            drainEncoder(out)
+        }
+
+        private fun toEncoder(pcm: ByteBuffer, offset: Int, size: Int, ptsUs: Long) {
+            var done = 0
+            while (done < size) {
+                val i = enc.dequeueInputBuffer(20_000)
+                if (i < 0) return
+                val dst = enc.getInputBuffer(i)!!.apply { clear() }
+                val n = minOf(dst.remaining(), size - done)
+                val src = pcm.duplicate().apply { position(offset + done); limit(offset + done + n) }
+                dst.put(src)
+                enc.queueInputBuffer(i, 0, n, ptsUs + (done / bytesPerUs).toLong(), 0)
+                done += n
+            }
+        }
+
+        private fun drainEncoder(out: (ByteBuffer, MediaCodec.BufferInfo) -> Unit) {
+            while (true) {
+                val o = enc.dequeueOutputBuffer(info, 0)
+                if (o < 0) break
+                val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                if (!config && info.size > 0) {
+                    val buf = enc.getOutputBuffer(o)!!.apply { position(info.offset); limit(info.offset + info.size) }
+                    out(buf, info)
+                }
+                enc.releaseOutputBuffer(o, false)
+            }
+        }
+
+        fun release() {
+            runCatching { dec.stop() }; runCatching { dec.release() }
+            runCatching { enc.stop() }; runCatching { enc.release() }
+        }
+    }
+
     companion object {
         private const val MAX_QUEUED = 900
+
+        /** AAC-LC in MP4. csd-0 is the AudioSpecificConfig (ISO 14496-3): object type 2, the
+         *  sample-rate index and the channel count, so the track can be added before any sound. */
+        fun aacFormat(a: AudioSpec): MediaFormat {
+            val rates = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000)
+            val idx = rates.indexOf(a.sampleRate).also { require(it >= 0) { "no AAC rate ${a.sampleRate}" } }
+            val asc = (2 shl 11) or (idx shl 7) or (a.channels shl 3)
+            return MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, a.sampleRate, a.channels).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf((asc shr 8).toByte(), asc.toByte())))
+            }
+        }
 
         /** Opus in MP4: the OpusHead header (RFC 7845) plus pre-skip and seek pre-roll in ns. */
         fun opusFormat(a: AudioSpec): MediaFormat {

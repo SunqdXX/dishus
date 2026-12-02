@@ -382,13 +382,15 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
             var problem: String? = null
             try {
                 for ((i, uri) in uris.withIndex()) {
-                    val s = session ?: run { problem = "Not connected"; null } ?: break
+                    // The picker is another app: while it was open Android may have paused this
+                    // one long enough for the session to drop; it reconnects within a second or two.
+                    val s = connectedSession(20_000) ?: run { problem = "Not connected to the PC"; null } ?: break
                     val (name, size) = describe(uri)
                     if (size == null) { problem = "$name: its size is unknown, so it can't be sent"; break }
                     sendOne(s, uri, name, size, i + 1, uris.size)?.let { done += it }
                 }
             } catch (e: CancellationException) {
-                problem = "Cancelled"
+                // cancelled with the button: the bar going away says enough
             } catch (e: Exception) {
                 problem = (e as? DishusException)?.message ?: e.message ?: "failed"
             } finally {
@@ -397,7 +399,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                     notice = buildString {
                         if (done.isNotEmpty()) append("Sent to Downloads/DiShus on the PC:\n" + done.joinToString("\n"))
                         if (problem != null) { if (isNotEmpty()) append("\n\n"); append(problem) }
-                    },
+                    }.ifEmpty { null },
                 )
             }
         }
@@ -458,12 +460,24 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
 
     // ---------- files (PC → phone, beta) ----------
 
+    private suspend fun connectedSession(waitMs: Long): RemoteSession? =
+        withTimeoutOrNull(waitMs) {
+            while (true) {
+                val s = session
+                if (s != null && _ui.value.connected) return@withTimeoutOrNull s
+                delay(100)
+            }
+            @Suppress("UNREACHABLE_CODE") null
+        }
+
     private var offerReply: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     private var receiving: IncomingFile? = null
 
     fun answerOffer(accept: Boolean) { offerReply?.complete(accept) }
 
-    fun cancelReceive() { receiving?.cancel() }
+    @Volatile private var cancelledHere = false
+
+    fun cancelReceive() { cancelledHere = true; receiving?.cancel() }
 
     private suspend fun incomingLoop(s: RemoteSession) {
         while (true) {
@@ -501,6 +515,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
 
         f.accept()
         val t = PhoneDownloads.create(app, name)
+        cancelledHere = false
         receiving = f
         var complete = false
         try {
@@ -535,7 +550,9 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                 e is DishusException -> e.message ?: "failed"
                 else -> e.message ?: "failed"
             }
-            _ui.value = _ui.value.copy(transfer = null, notice = "$name from the PC wasn't saved: $why.")
+            // cancelled with the button here: the bar going away says enough
+            _ui.value = if (cancelledHere && !complete) _ui.value.copy(transfer = null)
+                else _ui.value.copy(transfer = null, notice = "$name from the PC wasn't saved: $why.")
             if (e is CancellationException) throw e
         } finally {
             receiving = null
