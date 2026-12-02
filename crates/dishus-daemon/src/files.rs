@@ -12,10 +12,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -23,7 +20,7 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use iroh::endpoint::{Connection, ReadError, RecvStream, SendStream};
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::JoinSet,
     time::timeout,
 };
@@ -231,21 +228,26 @@ impl Drop for Incoming {
 /// A phone that sends nothing for this long while a file is coming in is given up on.
 const STALL: Duration = Duration::from_secs(30);
 const OFFER_TIMEOUT: Duration = Duration::from_secs(10);
+/// One file at a time. A new offer waits this long for the previous transfer to end before it
+/// is refused as busy: a phone that cancels and sends again at once must not lose that race
+/// against the PC noticing the cancel.
+const BUSY_WAIT: Duration = Duration::from_secs(2);
 /// Chunks queued for the disk thread (64 KB each at most).
 const DISK_QUEUE: usize = 16;
 
 /// Serve file streams on a session/3 connection until it closes. Aborting this task (session
 /// end, revoke, `dishus kill`) drops every transfer, which deletes its `.part`.
 pub async fn serve(conn: Connection, state: Arc<AppState>, who: String) {
-    let busy = Arc::new(AtomicBool::new(false));
+    let slot = Arc::new(Semaphore::new(1));
     let mut running = JoinSet::new();
     loop {
         tokio::select! {
             r = conn.accept_bi() => {
                 let Ok((send, recv)) = r else { break };
-                let (state, busy, who) = (state.clone(), busy.clone(), who.clone());
+                let (state, slot, who) = (state.clone(), slot.clone(), who.clone());
+                // its own task: waiting for the slot never holds up other streams or input
                 running.spawn(async move {
-                    if let Err(e) = receive(&state, send, recv, &busy, &who).await {
+                    if let Err(e) = receive(&state, send, recv, &slot, &who).await {
                         tracing::warn!("files: from {who}: {e:#}");
                     }
                 });
@@ -255,12 +257,13 @@ pub async fn serve(conn: Connection, state: Arc<AppState>, who: String) {
     }
 }
 
-/// Clears the busy flag however a transfer ends.
-struct Busy(Arc<AtomicBool>);
-impl Drop for Busy {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
+/// The transfer slot, if it frees up within [`BUSY_WAIT`]. Dropping the permit frees it,
+/// however the transfer ends.
+async fn take_turn(slot: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
+    timeout(BUSY_WAIT, slot.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()
 }
 
 async fn answer(send: &mut SendStream, a: FileAnswer) -> Result<()> {
@@ -272,7 +275,7 @@ async fn receive(
     state: &AppState,
     mut send: SendStream,
     mut recv: RecvStream,
-    busy: &Arc<AtomicBool>,
+    slot: &Arc<Semaphore>,
     who: &str,
 ) -> Result<()> {
     let offer: FileOffer = timeout(OFFER_TIMEOUT, read_frame(&mut recv, MAX_FILE_FRAME))
@@ -290,10 +293,9 @@ async fn receive(
     if !cfg.enabled {
         return answer(&mut send, refuse(FileRefusal::Disabled)).await;
     }
-    if busy.swap(true, Ordering::SeqCst) {
+    let Some(turn) = take_turn(slot).await else {
         return answer(&mut send, refuse(FileRefusal::Busy)).await;
-    }
-    let busy = Busy(busy.clone());
+    };
     let free = free_space(&dir).unwrap_or(0);
     if let Err(r) = admit(true, cfg.max_bytes(), offer.size, free) {
         return answer(&mut send, refuse(r)).await;
@@ -345,7 +347,7 @@ async fn receive(
         Err(e) => Err(e),
     };
     // the next file may come as soon as the phone hears about this one
-    drop(busy);
+    drop(turn);
     match result {
         Ok(saved) => {
             state.files_received.fetch_add(1, Ordering::Relaxed);
@@ -528,6 +530,47 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_offer_waits_for_a_closing_transfer() {
+        let slot = Arc::new(Semaphore::new(1));
+        let first = take_turn(&slot).await.expect("free slot");
+        // the first transfer ends 300 ms later (the PC noticed the cancel)
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(first);
+        });
+        let t0 = tokio::time::Instant::now();
+        assert!(take_turn(&slot).await.is_some(), "accepted, not busy");
+        assert_eq!(t0.elapsed(), Duration::from_millis(300));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_transfer_still_going_after_the_wait_means_busy() {
+        let slot = Arc::new(Semaphore::new(1));
+        let _first = take_turn(&slot).await.expect("free slot");
+        let t0 = tokio::time::Instant::now();
+        assert!(take_turn(&slot).await.is_none(), "busy");
+        assert_eq!(t0.elapsed(), BUSY_WAIT, "bounded wait");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_holds_up_nothing_else() {
+        let slot = Arc::new(Semaphore::new(1));
+        let _first = take_turn(&slot).await.expect("free slot");
+        let waiting = tokio::spawn({
+            let slot = slot.clone();
+            async move { take_turn(&slot).await.is_some() }
+        });
+        // other work (input, video, other streams) keeps running meanwhile
+        let mut ticks = 0;
+        while !waiting.is_finished() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            ticks += 1;
+        }
+        assert!(!waiting.await.unwrap());
+        assert!(ticks >= 19, "{ticks}");
+    }
 
     #[test]
     fn keeps_normal_names() {

@@ -1459,6 +1459,40 @@ async fn phone_core_sends_files_and_cancels() {
     wait_for(|| pc.input.log().iter().any(|l| l == "move 1 1")).await;
 }
 
+/// Cancel, then offer the next file at once: the PC may still be closing the cancelled one,
+/// and must wait for it instead of answering "busy" (this raced on a slow CI runner). Ten
+/// rounds back to back, each with no pause between the cancel and the next offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_core_cancel_then_send_again_at_once() {
+    let pc = Pc::start_files(8).await;
+    let ph = phone().await;
+    let paired = ph.pair(&pc.pairing_link(), "Pixel").await.unwrap();
+    let s = connect(&ph, &paired).await.unwrap();
+    wait_for(|| s.files().is_some()).await;
+
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    let mut expected = Vec::new();
+    for round in 0..10 {
+        let mut up = s.send_file("big.bin", big.len() as u64).await.unwrap();
+        up.write(&big[..500_000]).await.unwrap();
+        up.cancel();
+        let name = format!("next-{round}.txt");
+        let body = format!("round {round}");
+        let mut up = s
+            .send_file(&name, body.len() as u64)
+            .await
+            .unwrap_or_else(|e| panic!("round {round}: refused right after a cancel: {e}"));
+        up.write(body.as_bytes()).await.unwrap();
+        assert_eq!(up.finish().await.unwrap(), name);
+        assert_eq!(
+            std::fs::read(pc.files_dir().join(&name)).unwrap(),
+            body.as_bytes()
+        );
+        expected.push(name);
+    }
+    assert_eq!(pc.received(), expected, "no cancelled file kept");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_core_reports_file_send_off() {
     let pc = Pc::start().await;
