@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "dishus-cli"
-version = "0.32.0"
+version = "0.69.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "dishus-core"
-version = "0.32.0"
+version = "0.69.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "dishus-daemon"
-version = "0.32.0"
+version = "0.69.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "dishus-proto"
-version = "0.32.0"
+version = "0.69.0"
 dependencies = [
  "data-encoding",
  "postcard",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "dishus-win"
-version = "0.32.0"
+version = "0.69.0"
 dependencies = [
  "tempfile",
  "tokio",

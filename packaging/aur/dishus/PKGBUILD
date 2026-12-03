@@ -3,7 +3,7 @@
 # release's own short number, e.g. 0.32), pkgrel=1, then `updpkgsums` and
 # `makepkg --printsrcinfo > .SRCINFO`.
 pkgname=dishus
-pkgver=0.32
+pkgver=0.69
 pkgrel=1
 pkgdesc="Control this Linux PC from your Android phone: screen, sound, keyboard and mouse, peer-to-peer"
 arch=('x86_64' 'aarch64')

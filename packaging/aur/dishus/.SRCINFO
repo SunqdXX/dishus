@@ -1,6 +1,6 @@
 pkgbase = dishus
 	pkgdesc = Control this Linux PC from your Android phone: screen, sound, keyboard and mouse, peer-to-peer
-	pkgver = 0.32
+	pkgver = 0.69
 	pkgrel = 1
 	url = https://github.com/SunqdXX/dishus
 	install = dishus.install
@@ -29,7 +29,7 @@ pkgbase = dishus
 	optdepends = xdg-desktop-portal-gnome: screen capture on GNOME and niri
 	optdepends = xdg-desktop-portal-kde: screen capture on KDE Plasma
 	options = !lto
-	source = dishus-0.32.tar.gz::https://github.com/SunqdXX/dishus/archive/refs/tags/v0.32.tar.gz
+	source = dishus-0.69.tar.gz::https://github.com/SunqdXX/dishus/archive/refs/tags/v0.69.tar.gz
 	sha256sums = SKIP
 
 pkgname = dishus

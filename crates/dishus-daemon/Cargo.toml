@@ -86,7 +86,7 @@ dishus-win.workspace = true
 opus = { version = "0.4", optional = true }
 
 [dev-dependencies]
-dishus-core = { path = "../dishus-core", version = "0.32.0" }
+dishus-core = { path = "../dishus-core", version = "0.69.0" }
 tempfile = "3"
 # The Windows sound encoder's framing is tested on Linux too.
 opus = "0.4"
