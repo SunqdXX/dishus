@@ -1,36 +1,73 @@
-# DiShus
-
-Your Android phone becomes the screen, keyboard and mouse of your own PC, over the internet.
-The phone shows the PC screen live; the top half is a touchpad, the bottom half a full PC keyboard
-(Ctrl, Alt, Super, Esc, F1 to F12, arrows).
-
-Peer to peer: the phone connects straight to your PC. No account, no server of ours, no port
-forwarding. Free and open source.
-
 <p align="center">
-  <img src="docs/media/remote.gif" alt="Typing on the phone's DiShus keyboard: the command appears and runs in the PC's terminal, the phone shows the PC screen live, and swiping the touchpad moves the PC's pointer" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/logo.svg">
+    <img src="docs/media/logo-dark.svg" alt="DiShus logo: a D sending a signal, on a monitor" width="96">
+  </picture>
 </p>
 
-## What works
+<h1 align="center">DiShus</h1>
+
+<p align="center">Your Android phone becomes the screen, keyboard and mouse of your own PC, from anywhere.</p>
+
+The phone shows the PC screen live, with the PC's sound. The top half is a touchpad, the bottom
+half a full PC keyboard (Ctrl, Alt, Super, Esc, F1 to F12, arrows). The phone connects straight to
+your PC: no account, no server of ours, no port forwarding. Free and open source.
+
+<!-- MEDIA (owner supplies): docs/media/hero.gif. The phone typing a command into the PC's
+     terminal and the touchpad moving the pointer. GIF under 8 MB, about 800 px wide. -->
+
+<!-- MEDIA (owner supplies): app screenshots in docs/media/, without personal PC names or IDs:
+     screen-home.png (PC list), screen-remote.png (picture + keyboard),
+     screen-sheet.png (quick settings), screen-file-offer.png (file from the PC).
+     Show them side by side, each about 250 px wide. -->
+
+<!-- MEDIA (owner supplies): longer demo videos go on the release page, not in the repo.
+     Link them here: "Videos: see the release page." -->
+
+## What it does
+
+- See and use your PC from the phone: picture, keyboard, touchpad mouse.
+- Hear the PC on the phone (Linux and Windows PCs). Off until you turn it on.
+- Files both ways, **beta**: send files from the phone to the PC, and from the PC to the phone
+  with `dishus send`. The receiving side saves them into Downloads/DiShus.
+- Screenshot and recording on the phone: a PNG of the PC screen, or an MP4 of the stream.
+- Works on home Wi-Fi, on mobile data, and when the phone switches between them.
+
+Tested in this release: everything above with a Linux PC (Hyprland) and a Samsung Galaxy Z Fold7
+(Android 16). Files and recording are new and were tested on that one phone only.
+
+## What works where
 
 | | Status |
 |---|---|
-| Linux, Hyprland (Wayland) | tested by us: picture, keyboard, mouse, sound |
-| Linux, X11 (XFCE) | picture tested by us on XFCE (keyboard and mouse there not checked); **needs 0.32 or newer**: 0.31 can fail to stream on X11 |
-| Linux, KDE Plasma | reported working by friends |
-| Windows (the exe) | tested by a friend on their PC; in our VM: install, pairing, keyboard, mouse (no video in the VM, no real phone); no sound |
-| Android | needs Android 9 or newer; tested on Samsung Galaxy phones with Android 16, older versions untested |
+| Linux, Hyprland (Wayland) | tested by us: picture, keyboard, mouse, sound, files both ways |
+| Linux, X11 (XFCE) | picture tested by us (keyboard and mouse there not checked) |
+| Linux, KDE Plasma | reported working by friends (older versions) |
+| Windows (the exe) | tested by us on a real PC: picture, keyboard, mouse, sound. Files not tested on Windows yet |
+| Android | Android 9 or newer. Tested on Samsung Galaxy phones with Android 16; older versions untested |
 | Graphics | NVIDIA, Intel, and no graphics card (CPU encoding) reported working |
-| Networks | home Wi-Fi, mobile data, a switch between them (reconnects in about a second) |
+| Networks | home Wi-Fi, mobile data, and a switch between them (back in 1 to 3 s in our tests) |
 
 Not tested: GNOME, AMD graphics, other phone brands, multi-monitor X11, X11 with LightDM or GDM.
-If you try one, open an issue.
+If you try one, please open an issue.
+
+### Weak connections
+
+When the link gets slow, DiShus lowers the frame rate first, then the bitrate, then the picture
+size (never below 720p), and goes back up once the link recovers. Numbers below are **lab only**
+(a shaped link on one PC with a test client, not a phone):
+
+| Link | 0.32 | 0.69 |
+|---|---|---|
+| 3 Mbit/s, 40 ms | 2.2 fps, frozen 37 of 44 s | 30.7 fps, no freezes, stayed 1440p |
+| 10 to 1.5 to 10 Mbit/s, 0.5 % loss | frozen 24.7 s, longest 11.3 s | frozen 6.7 to 8.0 s, longest 3.4 s |
+
+Not measured yet: the same on a real phone over a slow network, over a relay, battery use.
 
 ## Not supported yet
 
 - **No login screen or boot.** DiShus runs inside your logged-in session. After a restart it
   starts only once you log in at the PC.
-- **No sound from Windows PCs.** Sound works with Linux PCs only.
 - **No iPhone.** Apple needs a $99/year developer account to install apps.
 - No Mac PC.
 - Windows: no video on PCs whose graphics have no video processor (for example without a GPU
@@ -40,45 +77,58 @@ If you try one, open an issue.
 ## Install
 
 Get the files from the [latest release](https://github.com/SunqdXX/dishus/releases/latest): one for
-the PC, plus the APK for the phone.
+the PC, plus the APK for the phone. Each release has a `SHA256SUMS` file to check them.
 
-**Windows:** run `DiShus-<version>-windows-x86_64.exe`. No admin rights needed. It isn't signed, so
-click **More info → Run anyway**, then **Allow** at the firewall prompt. It installs for your user,
-starts with your sign-in, and shows a QR code.
+### Linux
 
-**Linux** (glibc 2.39+: Arch, Ubuntu 24.04+, Debian 13+, Fedora 40+; older: [build it
-yourself](#building-from-source)):
+The binaries need glibc 2.39 or newer (Arch, Ubuntu 24.04+, Debian 13+, Fedora 40+). Older
+distros: [build it yourself](#building-from-source).
+
+Arch: an AUR package is coming. Until then use the tarball, or build it with
+`packaging/aur/dishus/PKGBUILD`.
+
+Ubuntu 24.04+ and Debian 13+:
+
+```sh
+sudo apt install ./dishus_*_amd64.deb
+systemctl --user enable --now dishus
+dishus setup-input
+dishus pair
+```
+
+Any other distro, into your home folder:
 
 ```sh
 tar xf dishus-*-linux-x86_64.tar.gz
 cd dishus-*-linux-x86_64
 ./install.sh
+dishus setup-input
 dishus pair
 ```
 
-`install.sh` puts everything in your home folder, checks which video encoders work and prints the
-one command to install anything missing. It may also print `sudo` commands for [keyboard and
-mouse access](#keyboard-and-mouse-access). On Wayland, `dishus pair` first asks which screen to
-share: pick the **whole screen** and tick "remember" (Hyprland: "Allow a restore token").
+`install.sh` checks which video encoders work and prints the one command to install anything
+missing. `dishus setup-input` lets the phone type and click (see [Keyboard and mouse
+access](#keyboard-and-mouse-access)). On Wayland, `dishus pair` first asks which screen to share:
+pick the **whole screen** and tick "remember" (Hyprland: "Allow a restore token"). Then it shows a
+QR code for the phone.
 
-**Updating on Linux:** run `./install.sh` from the new release. It replaces the binaries and the
-systemd unit (the X11 fix needs the new unit) and restarts DiShus; a connected phone drops for a
-few seconds and reconnects by itself.
+Updating: run the new `./install.sh` (or install the new .deb and run `systemctl --user restart
+dishus`). A connected phone drops for a few seconds and reconnects by itself.
 
-**Phone:** install the APK, open DiShus and choose an app password (it locks the app and encrypts
-your pairings; it can't be recovered). Tap **Scan QR** and scan the PC's code, then tap your PC and
-**Connect**.
+### Windows
 
-<img src="docs/media/pairing.gif" alt="Pairing: dishus pair shows a QR code and link on the PC; the phone pastes the link and the PC appears in its list" width="100%">
+Run `DiShus-<version>-windows-x86_64.exe`. No admin rights needed. It isn't signed, so click
+**More info → Run anyway**, then **Allow** at the firewall prompt. It installs for your user,
+starts when you sign in, and shows a QR code.
 
-## Pairing and expiry
+### Phone
 
-- A pairing code works once, for 60 seconds.
-- A pairing lasts **180 days** (set `expiry_days`, 1 to 180, in the PC's config).
-- Renew it while connected: in the app's quick settings (**Renew 30 days** or **Renew 6 months**),
-  or on the PC with `dishus renew <phone>` (180 days, or `--days 1` to `180`).
-- `dishus list` shows each phone's expiry. `dishus revoke <phone>` removes one. `dishus kill` cuts
-  every connection and refuses new ones until `dishus unlock`.
+Install the APK, open DiShus and choose an app password. It locks the app and encrypts your
+pairings, and it can't be recovered. Tap **Scan QR**, scan the PC's code, then tap your PC.
+
+<!-- MEDIA (owner supplies): docs/media/pairing.gif. Scanning the PC's QR code and the PC
+     appearing in the app. Blur or crop the QR code: it holds the PC's IP addresses.
+     GIF under 8 MB. -->
 
 ## Using it
 
@@ -86,66 +136,122 @@ your pairings; it can't be recovered). Tap **Scan QR** and scan the PC's code, t
   and hold drags, two fingers scroll, pinch zooms the picture.
 - Ctrl/Alt/Shift/Super: tap for the next key, long-press to hold. Keys follow your PC's layout;
   the labels are US.
-- The gear opens quick settings: frame rate, quality, resolution, monitor, renew, direct or relay.
-- **Sound (Linux PCs):** the speaker button plays the PC's sound on the phone, with a volume
-  slider in quick settings. Off until you turn it on; while off, the PC records nothing. About
-  0.1 s behind the picture. Needs 0.31 or newer on both sides.
-- **Files (beta), both ways.** Phone to PC: quick settings → "Send files to the PC"; they land
-  in the PC's Downloads/DiShus (to refuse them, set `enabled = false` under `[files]`, see
-  Settings). PC to phone: `dishus send FILE...` on the PC; the phone asks first and saves
-  into its Downloads/DiShus. Both ways show progress and can be cancelled, a file that's there
-  already is never replaced (the new one gets " (1)"), DiShus never opens a file, and an
-  unfinished file is deleted. Keep the remote screen open while sending.
-- **Screenshot and recording** (quick settings → Capture): a PNG of the PC screen, or an MP4
-  of the stream as it arrives (the picture isn't re-encoded), without the phone's buttons on
-  top. They stay in the app until you tap "Save to gallery". If the picture size changes
-  while recording, the recording continues in a new file.
-- **Lock screen:** if your logged-in session locks (idle or `loginctl lock-session`), the phone
-  shows the lock screen and you can type your password from it. Tested only with Caelestia's lock
-  on Hyprland; hyprlock, KDE, GNOME and other lockers are untested.
+- Turn the phone sideways for a fullscreen picture. The keyboard then sits behind a handle at
+  the bottom: tap it, or drag it up.
+- The gear opens quick settings: frame rate, quality, resolution, monitor, sound volume, files,
+  capture, renew, direct or relay.
+- Sound: the speaker button plays the PC's sound on the phone. While it's off, the PC records
+  nothing. About 0.1 s behind the picture.
+- Lock screen: if your session locks, the phone shows the lock screen and you can type your
+  password from it. Tested only with Caelestia's lock on Hyprland.
+
+### Files (beta)
+
+- Phone to PC: quick settings → **Send files to the PC**. They land in the PC's
+  Downloads/DiShus. Up to 2 GB per file by default.
+- PC to phone: `dishus send FILE...` on the PC. The phone asks first, then saves into its
+  Downloads/DiShus. Up to 4 GB, and only if at least 1 GB stays free.
+- Both ways show progress and can be cancelled. A file that's there already is never replaced
+  (the new one gets " (1)"), DiShus never opens a file, and an unfinished file is deleted.
+- Keep the remote screen open while sending.
+- Tested on one phone: 50 MB each way arrived intact, about 10 MB/s from PC to phone at home.
+  Not tested: Windows PCs, large files over mobile data.
+
+On by default: only phones you paired can send, and they can already type on your PC. To refuse
+files from the phone, set `enabled = false` under `[files]` (see [Settings](#settings)).
+
+### Screenshot and recording
+
+Quick settings → **Capture**. Screenshot saves a PNG of the PC screen at the stream's size.
+Record saves an MP4 of the stream as it arrives: the picture isn't re-encoded, and the PC's sound
+is converted to AAC on the phone. The phone's buttons are never in the picture. Files stay in the
+app until you tap **Save to gallery**. If the picture size changes while recording, the recording
+goes on in a new file.
+
+Tested on one phone (Galaxy Z Fold7). Not measured: how well sound and picture stay in sync in a
+recording.
+
+## Pairing and expiry
+
+- A pairing code works once, for 60 seconds.
+- A pairing lasts **180 days** (set `expiry_days`, 1 to 180, in the PC's config).
+- Renew it while connected: quick settings → **Renew 30 days** or **Renew 6 months**, or on the
+  PC with `dishus renew <phone>` (180 days, or `--days 1` to `180`).
+- `dishus list` shows each phone's expiry. `dishus revoke <phone>` removes one. `dishus kill` cuts
+  every connection and refuses new ones until `dishus unlock`.
 
 ## Security
 
 - **Never share your pairing QR code or `dishus://pair` link.** Whoever uses it first within
   60 seconds controls your PC until you revoke them.
-- Only paired phones can connect, each with its own key; everything is end-to-end encrypted. Relays
-  (iroh's public ones, or your own) only forward data they can't read. The PC opens no port.
-- The app is locked with your password; pairings are encrypted with it and an Android Keystore key.
+- No account and no server of ours. The phone and the PC talk over QUIC with TLS 1.3, encrypted
+  end to end. Each phone has its own key, and the PC lets in only keys it paired. It checks this
+  before it reads anything a phone sends.
+- When a direct connection isn't possible, the data goes through a relay (iroh's public ones by
+  default, or your own). A relay can't read the data, but it sees which keys talk, when and how
+  much. `disable_relays = true` allows direct connections only.
+- The PC has one UDP port for QUIC (random unless you set `udp_port`) and may ask your router to
+  forward it (UPnP/NAT-PMP). It opens no TCP port.
+- The app is locked with your password. Your pairings are encrypted with it and with an Android
+  Keystore key.
 - Power, sleep and wake keys from the phone are refused.
+- Files from the phone only go into Downloads/DiShus, are never opened and never replace a file.
+- There has been no external security audit.
 - Lost your phone? `dishus kill`, then `dishus revoke <phone>`.
 
-Details: [docs/SECURITY.md](docs/SECURITY.md).
+Details and known weak spots: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## When something goes wrong
 
-Run `dishus doctor` (checks what's missing) and `dishus status`. Logs: `journalctl --user -u dishus
--e` on Linux, `%LOCALAPPDATA%\dishus\logs` on Windows. Open an issue with them.
-
-- **Wrong screen remembered (Linux):** `rm -f ~/.local/state/dishus/portal-restore-token*` then
-  `dishus setup-capture`.
-- **Picture but no typing:** on Linux, see below. On Windows, the target window runs as admin.
+Start with `dishus doctor` (checks what's missing) and `dishus status`. Logs: `journalctl --user
+-u dishus -e` on Linux, `%LOCALAPPDATA%\dishus\logs` on Windows. Please open an issue with them.
 
 ### Keyboard and mouse access
 
-On Linux DiShus types through a virtual keyboard and mouse (`/dev/uinput`), which most distros
-let only root create. Once:
+The phone shows the picture but can't type or click. On Linux, DiShus types through a virtual
+keyboard and mouse (`/dev/uinput`), which most distros let only root create. Run once:
 
 ```sh
 dishus setup-input
 ```
 
-It shows the steps (a udev rule, `uinput` in modules-load.d, a udev reload), asks, then runs
-them with `sudo` and checks the result. `dishus setup-input --print` only shows them, to run by
-hand. No restart is needed; if it says so, log out and back in.
+It shows the steps (a udev rule, `uinput` in modules-load.d, a udev reload), asks, then runs them
+with `sudo` and checks the result. `dishus setup-input --print` only shows them, to run by hand.
+No restart is needed. If it says so, log out and back in.
 
-The rule gives access to whoever sits at the PC. It isn't installed automatically: on a PC shared
-by several people it lets one user type into another's session. Without it DiShus is view-only.
+The rule gives access to whoever sits at the PC. The packages ship it but never turn it on by
+themselves: on a PC shared by several people it lets one user type into another's session.
 
-### Hyprland: no screen-share popup on the PC
+On Windows: the window you're typing into runs as admin, and Windows blocks that.
+
+### No picture: "portal ScreenCast unavailable"
+
+If the log says `portal ScreenCast unavailable`, the desktop portal started without its screen
+sharing part. This happens when the portal starts before your desktop's own portal backend. Check:
+
+```sh
+busctl --user introspect org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop | grep ScreenCast
+```
+
+No output means it's missing. Restart the portal, then connect again:
+
+```sh
+systemctl --user restart xdg-desktop-portal
+```
+
+### Wrong screen remembered (Linux)
+
+```sh
+rm -f ~/.local/state/dishus/portal-restore-token*
+dishus setup-capture
+```
+
+### Hyprland: a screen-share popup on the PC
 
 Hyprland may show its "pick a screen" popup when the phone connects, with nobody there to click
-it. `install.sh` copies a helper that answers it for DiShus only. Add to `~/.config/hypr/xdph.conf`
-(your own home path):
+it. The packages include a helper that answers it for DiShus only. Add to
+`~/.config/hypr/xdph.conf` (with your own home path for the tarball, or `/usr/bin/` for the
+packages):
 
 ```
 screencopy {
@@ -154,9 +260,9 @@ screencopy {
 }
 ```
 
-then `systemctl --user restart xdg-desktop-portal-hyprland`. An existing custom picker: put its path
-on the first line of `~/.config/dishus/share-picker-fallback`. The helper answers only while DiShus
-waits on a phone (20 s at most) and logs to `journalctl -t dishus-share-picker`.
+then `systemctl --user restart xdg-desktop-portal-hyprland`. Already have a custom picker? Put
+its path on the first line of `~/.config/dishus/share-picker-fallback`. The helper answers only
+while DiShus waits on a phone (20 s at most) and logs to `journalctl -t dishus-share-picker`.
 
 ## Settings
 
@@ -185,9 +291,12 @@ Restart after editing: `systemctl --user restart dishus`, or on Windows open the
 
 ## Uninstall
 
-Windows: `dishus uninstall`. Linux: `./install.sh --uninstall` (and remove the udev rule and
-`/etc/modules-load.d/uinput.conf` if you added them). Pairings stay in `~/.config/dishus` /
-`%APPDATA%\dishus` until you delete them.
+- Windows: `dishus uninstall`.
+- Linux tarball: `./install.sh --uninstall`. The .deb: `sudo apt remove dishus`.
+- If you ran `dishus setup-input`: `sudo rm /etc/udev/rules.d/70-dishus-uinput.rules
+  /etc/modules-load.d/uinput.conf`.
+
+Pairings stay in `~/.config/dishus` / `%APPDATA%\dishus` until you delete them.
 
 ## Building from source
 
@@ -202,8 +311,8 @@ sed 's|^ExecStart=.*|ExecStart=%h/.local/bin/dishus-daemon|' packaging/systemd/d
 systemctl --user daemon-reload && systemctl --user enable --now dishus
 ```
 
-At runtime: GStreamer with its PipeWire plugin, `h264parse` and one H.264 encoder; `dishus doctor`
-checks it. Arch: `packaging/aur/PKGBUILD`.
+At runtime: GStreamer with its PipeWire plugin, `h264parse`, `opusenc` and one H.264 encoder;
+`dishus doctor` checks them. Packages: `packaging/aur/` (Arch) and `packaging/deb/build-deb.sh`.
 
 **Windows** (Rust MSVC, VS Build Tools "Desktop development with C++"):
 `packaging\windows\build.ps1` builds the installer into `dist\`.
@@ -212,14 +321,19 @@ checks it. Arch: `packaging/aur/PKGBUILD`.
 `cd android && gradle assembleDebug`.
 
 Tests: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`. CI runs them on Linux and Windows, plus the Android build. Design notes:
-[docs/PLAN.md](docs/PLAN.md).
+`cargo test --workspace`. CI runs them on Linux and Windows, builds the app and the .deb, and
+installs the .deb on Ubuntu 24.04. Design notes: [docs/PLAN.md](docs/PLAN.md).
 
-## Thanks
+## Credits
 
-Windows support was built by [yasinlol](https://github.com/yasinlol).
+- Windows support was built by [yasinlol](https://github.com/yasinlol).
+- Built on [iroh](https://github.com/n0-computer/iroh) (connections) and
+  [GStreamer](https://gstreamer.freedesktop.org/) (capture and encoding on Linux).
+- The app uses the [Geist](https://github.com/vercel/geist-font) font (SIL OFL 1.1) and speaker
+  icon paths from Material Icons (Apache 2.0).
 
 ## Licence
 
-MIT or Apache-2.0, your choice. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
-The Android app bundles the Geist font (SIL OFL 1.1); see [THIRD-PARTY.md](THIRD-PARTY.md).
+DiShus is MIT or Apache-2.0, your choice. See [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE). Third-party material and its licences:
+[THIRD-PARTY.md](THIRD-PARTY.md).
