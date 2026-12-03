@@ -33,6 +33,10 @@ ProtectSystem=strict
 # Home is read-only except the directories above. (Needs unprivileged user namespaces, which
 # Arch enables; on systems without them systemd ignores these for user units.)
 ProtectHome=read-only
+# Files from the phone go into Downloads/DiShus, so Downloads stays writable ("-": fine if it
+# doesn't exist). A Downloads folder with another name (user-dirs.dirs) needs its own line:
+# `systemctl --user edit dishus`, then [Service] and ReadWritePaths=/path/to/that/folder.
+ReadWritePaths=-%h/Downloads
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

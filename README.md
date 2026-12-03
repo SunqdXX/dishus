@@ -239,6 +239,22 @@ No output means it's missing. Restart the portal, then connect again:
 systemctl --user restart xdg-desktop-portal
 ```
 
+### Files from the phone: "the PC could not save the file"
+
+On Linux the DiShus service may write only in `~/Downloads` (and its own folders). If your
+Downloads folder has another name, for example a translated one, allow it once:
+
+```sh
+systemctl --user edit dishus
+```
+
+Add these two lines, save, then `systemctl --user restart dishus`:
+
+```
+[Service]
+ReadWritePaths=/home/YOU/YourDownloadsFolder
+```
+
 ### Wrong screen remembered (Linux)
 
 ```sh

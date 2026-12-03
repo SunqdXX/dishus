@@ -365,6 +365,23 @@ the owner's system). .deb:
 `packaging/deb/build-deb.sh` (dpkg-deb only) plus a CI job that builds it on Ubuntu 24.04,
 installs it with apt and runs it; the binaries need glibc 2.39 (Ubuntu 24.04+, Debian 13+).
 
+Release number (owner, 2026-12-03): 0.69 (crate 0.69.0, APK versionCode 8), not 0.4.0.
+Branch `readme-0.4` is the release line (version, README, logo); not merged into main yet.
+
+Bug found by the owner on their PC (2026-12-03), before the release: a picture from the phone
+was refused with "the PC could not save the file". The systemd unit's sandbox
+(`ProtectHome=read-only`) let the service write only in its own folders, not in
+Downloads/DiShus; the lab daemon and the e2e tests don't run under systemd, so no test saw it.
+Fix: `ReadWritePaths=-%h/Downloads` in the unit (the rest of home stays read-only), and the log
+line for a read-only save now says how to allow another Downloads folder (unit test). Checked
+with a transient systemd unit with the same sandbox (write refused without the line, works
+with it), then on the owner's PC with the owner's OK (unit backed up as dishus.service.bak): the same
+3,046,484-byte picture arrived intact. Translated Downloads folder: needs a drop-in (README).
+
+AUR: not submitted. AUR account registration is closed for everyone (2026-12-03); the owner
+will create an account and upload `packaging/aur/dishus` and `dishus-git` when it reopens.
+Both names were free on 2026-12-03.
+
 Files from the phone are on by default (owner, 2026-12-03): before, the PC refused them until
 `[files] enabled = true`, so the app's "Send files" row only said "off on this PC" for
 everyone. Only paired phones (which already control the keyboard) can send; files only go into

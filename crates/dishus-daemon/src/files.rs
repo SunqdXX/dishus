@@ -259,6 +259,17 @@ pub async fn serve(conn: Connection, state: Arc<AppState>, who: String) {
 
 /// The transfer slot, if it frees up within [`BUSY_WAIT`]. Dropping the permit frees it,
 /// however the transfer ends.
+/// What to do about a save that failed. The systemd unit lets the service write only in
+/// ~/Downloads; a Downloads folder with another name needs a line in a drop-in.
+fn save_error_hint(e: &io::Error) -> &'static str {
+    if e.kind() == io::ErrorKind::ReadOnlyFilesystem {
+        " (the service may only write in ~/Downloads; for another Downloads folder run \
+         `systemctl --user edit dishus` and add [Service] then ReadWritePaths=that folder)"
+    } else {
+        ""
+    }
+}
+
 async fn take_turn(slot: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
     timeout(BUSY_WAIT, slot.clone().acquire_owned())
         .await
@@ -301,9 +312,13 @@ async fn receive(
         return answer(&mut send, refuse(r)).await;
     }
     let name = clean_name(&offer.name);
+    let shown = dir.display().to_string();
     let (disk, created, done) = spawn_disk_writer(dir, name.clone());
     if let Err(e) = created.await.context("disk writer")? {
-        tracing::warn!("files: could not create {name}: {e}");
+        tracing::warn!(
+            "files: could not create {name} in {shown}: {e}{}",
+            save_error_hint(&e)
+        );
         return answer(&mut send, refuse(FileRefusal::Failed)).await;
     }
     answer(&mut send, FileAnswer::Accept).await?;
@@ -530,6 +545,14 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_only_folder_says_how_to_allow_it() {
+        let ro = io::Error::from(io::ErrorKind::ReadOnlyFilesystem);
+        assert!(save_error_hint(&ro).contains("ReadWritePaths"));
+        let full = io::Error::from(io::ErrorKind::StorageFull);
+        assert_eq!(save_error_hint(&full), "");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_new_offer_waits_for_a_closing_transfer() {
