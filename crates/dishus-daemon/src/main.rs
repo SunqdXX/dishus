@@ -277,6 +277,7 @@ async fn main() -> Result<()> {
             *ctx2.capture_backend.write().expect("capture desc") = d;
         });
     }
+    dishus_daemon::updates::spawn(state.clone());
     let ipc_task = tokio::spawn(ipc::serve(ctx));
 
     #[cfg(not(windows))]

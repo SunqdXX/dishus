@@ -15,6 +15,8 @@ make it easy to cut a device off.
 | A thief with the phone, unlocked | use it until auto-lock, or until the owner runs `dishus revoke` / `dishus kill` | keep access after revoke or kill |
 | Other local users on the PC | — | talk to the daemon's control socket (0600 + peer-uid check), or read its keys (0600 in 0700 dirs) |
 | A malicious or compromised paired phone | send keyboard and mouse input (this is the product); send files into Downloads/DiShus | power off or suspend the PC through keys, crash or memory-exhaust the daemon with malformed frames, write anywhere but Downloads/DiShus, overwrite a file, make the PC open or run a file |
+| The network between the app or PC and GitHub (update check) | see that DiShus asks api.github.com, and when | change the release list or the APK unnoticed (HTTPS; the APK must match SHA256SUMS and the app's signing key) |
+| Someone who takes over the GitHub account or a release | publish a release with its own SHA256SUMS; PCs then notify about it | get a phone to install an APK not signed with the release key (Android and the app both refuse it); make a PC replace itself (PCs never download) |
 | A malicious or compromised paired PC | offer files to the phone (the user accepts each one) | save anywhere but the phone's Downloads/DiShus, overwrite a file, offer more than 4 GB or more than leaves 1 GB free (checked when offered) |
 
 **Out of scope:**
@@ -188,6 +190,36 @@ sender that sends more than it announced is cut off and the partial file deleted
   build-time only, via iroh's dependencies.
 - The lockfile is committed.
 
+## Updates
+
+- **One request, no telemetry.** The app (at most once a day, on start) and the PC daemon (at most
+  once a day; `dishus doctor` each time it runs) send one GET to
+  `https://api.github.com/repos/SunqdXX/dishus/releases`, with the User-Agent `DiShus/<version>`
+  and no account, ID or cookie. GitHub sees the IP address and that version. App: Settings →
+  Updates → Check for updates. PC: `[updates] check = false`. With the switch off nothing is
+  sent; if the PC's config.toml can't be read, doctor doesn't ask either.
+- **Choice.** The highest version number wins, numbers compared part by part (`1.69` > `1.31` >
+  `0.69`); pre-releases only with "beta updates". A release counts only if it has SHA256SUMS
+  and the file for that platform (`crates/dishus-proto/src/update.rs`, shared by the PC and the
+  app).
+- **Phone.** Downloads only after the user taps Download: SHA256SUMS, then the APK (size must match
+  the release, at most 100 MB). Before Android's installer sees it, the APK must match
+  SHA256SUMS, be `org.dishus.app`, have a higher versionCode, and be signed with the installed
+  app's certificate. Android then shows its own Install dialog and checks the signature again.
+  Same key, so the app's data (pairings) stays.
+- **PC.** Notifies only (a desktop notification once per new version, and doctor). Nothing is
+  downloaded or replaced: Linux updates through packages or `install.sh`, Windows through the
+  new installer.
+- **What SHA256SUMS does not cover.** It comes from the same release as the files, so it catches
+  broken or swapped downloads, not a release published by someone who controls the GitHub
+  account. On the phone the signing-key check covers that; for files people download by hand it
+  doesn't. Planned: a signature over SHA256SUMS (`SHA256SUMS.sig`) with a key kept offline. Older
+  builds ignore files they don't know, so adding it breaks nothing; newer builds would check it
+  before reading SHA256SUMS.
+- **Test address.** Debug PC builds read `DISHUS_UPDATE_URL`; test APKs can be built with
+  `-Pdishus.updateUrl`. Release builds of the PC don't contain the variable; release APKs built
+  without the property use GitHub over HTTPS with cleartext traffic off.
+
 ## Known weaknesses / not done
 
 - **Relay metadata.** Relay operators see which keys talk to which, when, and how much. Self-host
@@ -197,6 +229,7 @@ sender that sends more than it announced is cut off and the partial file deleted
 - **Seat-wide input.** Input goes to the whole seat via uinput, not to one application.
 - **Unreviewed Android path.** The app's security path (vault, Keystore, biometric unlock) runs
   on our own phones every day but nobody else has reviewed it.
+- **Unsigned checksums.** Releases are not signed beyond the APK's own signature; see Updates.
 - **No external audit.**
 
 ## Reporting

@@ -41,6 +41,21 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("files_warned", false)
         set(v) = sp.edit().putBoolean("files_warned", v).apply()
 
+    /** Look for a new release on GitHub at most once a day (on by default). */
+    var updateCheck: Boolean
+        get() = sp.getBoolean("update_check", true)
+        set(v) = sp.edit().putBoolean("update_check", v).apply()
+
+    /** Also offer pre-releases. */
+    var betaUpdates: Boolean
+        get() = sp.getBoolean("beta_updates", false)
+        set(v) = sp.edit().putBoolean("beta_updates", v).apply()
+
+    /** When GitHub was last asked (ms since 1970), successful or not. */
+    var lastUpdateCheck: Long
+        get() = sp.getLong("last_update_check", 0L)
+        set(v) = sp.edit().putLong("last_update_check", v).apply()
+
     var haptics: Boolean
         get() = sp.getBoolean("haptics", true)
         set(v) = sp.edit().putBoolean("haptics", v).apply()

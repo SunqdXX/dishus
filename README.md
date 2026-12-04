@@ -180,6 +180,28 @@ recording.
 - `dishus list` shows each phone's expiry. `dishus revoke <phone>` removes one. `dishus kill` cuts
   every connection and refuses new ones until `dishus unlock`.
 
+## Updates
+
+- **Phone:** at most once a day, when the app starts, it looks for a newer release. If there is
+  one, "Update available" shows on the home screen with the release notes. Download and install
+  checks the APK against the release's SHA256SUMS and makes sure it's DiShus, newer, and signed
+  with the same key as your app. Then Android's own dialog asks you to tap Install, and your
+  pairings stay. The first time, Android asks you to allow "Install unknown apps" for DiShus.
+  Settings → Updates: Check for updates (on), Beta updates (off), Check now.
+- **Linux:** the daemon shows a desktop notification once per new version, and `dishus doctor`
+  says whether one exists. Update with your package manager or the new tarball's `./install.sh`.
+  DiShus never replaces itself.
+- **Windows:** the same notification and doctor line. Download the new installer from the
+  release page. DiShus doesn't replace itself.
+- Pre-releases (betas) only if you turn on beta updates (phone) or set `beta = true` (PC).
+
+**No telemetry.** The only request is
+`GET https://api.github.com/repos/SunqdXX/dishus/releases`, at most once a day (and each time
+you run `dishus doctor`). No account, ID or cookie is sent, only the User-Agent `DiShus/<version>`.
+GitHub sees your IP address and that version. The phone downloads the update from GitHub only
+when you tap Download. To turn it all off: app Settings → Updates → Check for updates, and on the
+PC `check = false` under `[updates]`.
+
 ## Security
 
 - **Never share your pairing QR code or `dishus://pair` link.** Whoever uses it first within
@@ -196,6 +218,7 @@ recording.
   Keystore key.
 - Power, sleep and wake keys from the phone are refused.
 - Files from the phone only go into Downloads/DiShus, are never opened and never replace a file.
+- Update check: one request a day to GitHub's release list, no telemetry (see [Updates](#updates)).
 - There has been no external security audit.
 - Lost your phone? `dishus kill`, then `dishus revoke <phone>`.
 
@@ -224,6 +247,11 @@ three wrong codes). A relay sees which keys talk, when and how much, but not wha
 
 **Another user on the same PC** can't use the DiShus control socket or read its keys. If you ran
 `dishus setup-input`, whoever sits at the PC can create virtual keyboards and mice.
+
+**Whoever controls the GitHub releases** could publish a release, and PCs would then show its
+notification. A phone still installs only APKs signed with the same key as the installed app,
+and PCs never download or replace themselves. Files you download by hand are only covered by
+SHA256SUMS from the same release; signed checksums are planned.
 
 **Not audited yet:** nobody outside the project has reviewed DiShus: not the protocol, the PC
 side, the app, nor how it uses iroh. File send is beta. How the PC holds up against a flood of
@@ -329,6 +357,10 @@ show_cursor = true
 [files]
 enabled = true                # false = refuse files from the phone
 max_file_mb = 2048            # largest file accepted from the phone
+
+[updates]
+check = true                  # false = never ask GitHub for new releases
+beta = false                  # true = also tell about pre-releases
 ```
 
 Restart after editing: `systemctl --user restart dishus`, or on Windows open the installer again.

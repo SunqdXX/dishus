@@ -332,6 +332,7 @@ pub fn run() -> i32 {
             ),
         }
     }
+    print!("{}", crate::updates::doctor_section());
     if ok_video { 0 } else { 1 }
 }
 

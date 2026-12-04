@@ -40,6 +40,11 @@ data-encoding.workspace = true
 bytes.workspace = true
 getrandom = "0.4"
 n0-future = "0.3"
+# Update check (one GET to GitHub's release list). Already built for iroh: same versions and
+# features, nothing new is compiled in.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"
 
 [target.'cfg(not(windows))'.dependencies]
 rustix = { version = "1", features = ["process", "system", "fs", "time"] }

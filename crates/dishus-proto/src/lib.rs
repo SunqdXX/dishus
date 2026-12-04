@@ -28,6 +28,7 @@ pub mod ipc;
 pub mod keys;
 pub mod msg;
 pub mod pairing;
+pub mod update;
 pub mod video;
 
 pub use audio::AudioHeader;

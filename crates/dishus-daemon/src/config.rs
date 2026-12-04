@@ -26,6 +26,28 @@ pub struct Config {
     pub udp_port: u16,
     pub video: VideoConfig,
     pub files: FilesConfig,
+    pub updates: UpdatesConfig,
+}
+
+/// Update check (see `updates.rs`): one request a day to GitHub's release list, a notification
+/// once per new version, never a download. Restart the daemon after a change.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdatesConfig {
+    /// Check for new releases (daily, and in `dishus doctor`). `false`: no request at all.
+    pub check: bool,
+    /// Also tell about pre-releases (betas).
+    pub beta: bool,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        // On by default (owner, 2026-12-04), once per version, `check = false` turns it off.
+        Self {
+            check: true,
+            beta: false,
+        }
+    }
 }
 
 /// Files sent from the phone. On by default; `enabled = false` turns it off. Restart the daemon
@@ -97,6 +119,7 @@ impl Default for Config {
             udp_port: 0,
             video: VideoConfig::default(),
             files: FilesConfig::default(),
+            updates: UpdatesConfig::default(),
         }
     }
 }
@@ -222,6 +245,17 @@ mod tests {
         assert_eq!(c.files.max_bytes(), 10 << 20);
         let c: Config = toml::from_str("[files]\nmax_file_mb = 0\n").unwrap();
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn update_check_is_on_unless_turned_off() {
+        let d = Config::default().updates;
+        assert!(d.check && !d.beta);
+        let c: Config = toml::from_str("[updates]\ncheck = false\n").unwrap();
+        assert!(!c.updates.check && !c.updates.beta);
+        let c: Config = toml::from_str("[updates]\nbeta = true\n").unwrap();
+        assert!(c.updates.check && c.updates.beta);
+        assert!(toml::from_str::<Config>("[updates]\nnotify = true\n").is_err());
     }
 
     #[test]

@@ -12,6 +12,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.dishus.app.data.Prefs
+import org.dishus.app.data.Updates
 import org.dishus.app.data.VaultStore
 import uniffi.dishus_core.Core
 import uniffi.dishus_core.RelaySettings
@@ -22,6 +23,8 @@ class DishusApp : Application() {
     lateinit var vault: VaultStore
         private set
     lateinit var prefs: Prefs
+        private set
+    lateinit var updates: Updates
         private set
 
     private val _locked = MutableStateFlow(true)
@@ -69,6 +72,8 @@ class DishusApp : Application() {
         vault = VaultStore(this)
         prefs = Prefs(this)
         screenshotsAllowed.value = prefs.allowScreenshots
+        updates = Updates(this)
+        updates.onAppStart()
         runCatching { core.setRelays(RelaySettings(prefs.relays, prefs.disableRelays)) }
         watchNetwork()
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {

@@ -482,6 +482,65 @@ pub fn check_incoming_file(size: u64, free_bytes: u64) -> Option<DeclineReason> 
     }
 }
 
+/// A newer DiShus for this phone (see [`dishus_proto::update`]).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UpdateOffer {
+    /// e.g. `1.31`
+    pub version: String,
+    /// Release notes (Markdown), already cut to a sane length.
+    pub notes: String,
+    pub page_url: String,
+    pub prerelease: bool,
+    pub apk_name: String,
+    pub apk_url: String,
+    pub apk_size: u64,
+    pub sums_url: String,
+}
+
+/// Largest APK the app downloads.
+pub const MAX_APK_BYTES: u64 = 100 << 20;
+
+/// The GitHub releases list the app reads (the only update request).
+#[uniffi::export]
+pub fn update_api_url() -> String {
+    dishus_proto::update::RELEASES_API.to_string()
+}
+
+/// The newest release for this phone that is newer than `current` (this app's versionName),
+/// from the GitHub releases list. Pre-releases only with `beta`. `None`: up to date. A release
+/// whose APK is larger than [`MAX_APK_BYTES`] is not offered.
+#[uniffi::export]
+pub fn pick_update(
+    releases_json: String,
+    current: String,
+    beta: bool,
+) -> Result<Option<UpdateOffer>, DishusError> {
+    use dishus_proto::update::{Platform, pick};
+    let offer = pick(&releases_json, &current, Platform::Android, beta)
+        .map_err(|e| DishusError::Network { msg: e.to_string() })?;
+    Ok(offer
+        .filter(|o| o.file.size <= MAX_APK_BYTES)
+        .map(|o| UpdateOffer {
+            version: o.version,
+            notes: o.notes,
+            page_url: o.page_url,
+            prerelease: o.prerelease,
+            apk_name: o.file.name,
+            apk_url: o.file.url,
+            apk_size: o.file.size,
+            sums_url: o.sums.url,
+        }))
+}
+
+/// The SHA-256 (lowercase hex) that `sums` (a release's `SHA256SUMS`) lists for `file`; `None`
+/// if it isn't listed, is listed twice with different values, or the list is too large.
+#[uniffi::export]
+pub fn expected_sha256(sums: String, file: String) -> Option<String> {
+    dishus_proto::update::Sums::parse(&sums)?
+        .sha256_of(&file)
+        .map(str::to_owned)
+}
+
 /// A file the PC offers. Cancelled (the PC is told) by `cancel` or when destroyed unfinished.
 #[derive(uniffi::Object)]
 pub struct IncomingFile {
@@ -949,6 +1008,54 @@ impl RemoteSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_phone_gets_its_apk_and_the_sums() {
+        let rel = |tag: &str, pre: bool, size: u64| {
+            let v = tag.trim_start_matches('v');
+            format!(
+                r#"{{"tag_name":"{tag}","prerelease":{pre},"draft":false,"body":"n","html_url":"https://github.com/SunqdXX/dishus/releases/tag/{tag}","assets":[{{"name":"DiShus-{v}.apk","size":{size},"browser_download_url":"https://e/{v}.apk"}},{{"name":"SHA256SUMS","size":1,"browser_download_url":"https://e/{v}.sums"}}]}}"#
+            )
+        };
+        let json = format!(
+            "[{},{}]",
+            rel("v1.69", true, 9),
+            rel("v1.31", false, 28_000_000)
+        );
+        let o = pick_update(json.clone(), "0.69".into(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                o.version.as_str(),
+                o.apk_name.as_str(),
+                o.apk_size,
+                o.sums_url.as_str()
+            ),
+            ("1.31", "DiShus-1.31.apk", 28_000_000, "https://e/1.31.sums")
+        );
+        assert_eq!(
+            pick_update(json.clone(), "0.69".into(), true)
+                .unwrap()
+                .unwrap()
+                .version,
+            "1.69"
+        );
+        assert_eq!(pick_update(json, "1.69".into(), true).unwrap(), None);
+        // An APK too large to download is not offered.
+        let big = format!("[{}]", rel("v1.31", false, MAX_APK_BYTES + 1));
+        assert_eq!(pick_update(big, "0.69".into(), false).unwrap(), None);
+        assert!(pick_update("{}".into(), "0.69".into(), false).is_err());
+        let sums = format!("{}  DiShus-1.31.apk\n", "AB".repeat(32));
+        assert_eq!(
+            expected_sha256(sums.clone(), "DiShus-1.31.apk".into()),
+            Some("ab".repeat(32))
+        );
+        assert_eq!(expected_sha256(sums, "DiShus-1.69.apk".into()), None);
+        assert!(
+            update_api_url().starts_with("https://api.github.com/repos/SunqdXX/dishus/releases")
+        );
+    }
 
     #[test]
     fn the_phone_refuses_huge_or_unaffordable_files() {

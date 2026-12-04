@@ -14,8 +14,15 @@ android {
         applicationId = "org.dishus.app"
         minSdk = 28
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.69"
+        // -Pdishus.versionCode / -Pdishus.versionName: test builds only. The owner's phone keeps the
+        // test build "1.31-test" (versionCode 9): the real 1.31 must use versionCode 10 or higher.
+        versionCode = (project.findProperty("dishus.versionCode") as String?)?.toInt() ?: 8
+        versionName = (project.findProperty("dishus.versionName") as String?) ?: "0.69"
+        // -Pdishus.updateUrl: test builds only, a local fake release list (plain http through
+        // adb reverse). Empty in real builds: GitHub over https, cleartext off.
+        val updateUrl = (project.findProperty("dishus.updateUrl") as String?) ?: ""
+        buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"")
+        manifestPlaceholders["cleartext"] = if (updateUrl.isEmpty()) "false" else "true"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
@@ -48,7 +55,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     packaging {
         jniLibs { useLegacyPackaging = false }
     }

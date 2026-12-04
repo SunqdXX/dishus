@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,6 +54,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.dishus.app.DishusApp
@@ -93,6 +95,8 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
     var pairError by remember { mutableStateOf<String?>(null) }
     var pasteOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var updateOpen by remember { mutableStateOf(false) }
+    val update by app.updates.offer.collectAsState()
     var forget by remember { mutableStateOf<PcInfo?>(null) }
     // Confirmed but not yet carried out: hidden from the list, undoable for a few seconds.
     var pendingForget by remember { mutableStateOf<PcInfo?>(null) }
@@ -143,6 +147,7 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
                 IconButton(onClick = { app.lockNow() }) { Icon(Icons.Filled.Lock, "Lock the app", tint = P.secondary) }
             }
         }
+        update?.let { o -> item { UpdateRow(o) { updateOpen = true } } }
         if (firstRun) {
             // First run: one thing to do.
             item {
@@ -250,6 +255,8 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
         )
     }
     if (settingsOpen) AppSettingsDialog(app) { settingsOpen = false }
+    val shownUpdate = update
+    if (updateOpen && shownUpdate != null) UpdateScreen(app, shownUpdate) { updateOpen = false }
 }
 
 /** A borderless text field on the control track. */
@@ -288,8 +295,20 @@ fun AppSettingsDialog(app: DishusApp, onClose: () -> Unit) {
     var haptics by remember { mutableStateOf(app.prefs.haptics) }
     var shots by remember { mutableStateOf(app.prefs.allowScreenshots) }
     var speed by remember { mutableFloatStateOf(app.prefs.pointerSpeed) }
+    var updateCheck by remember { mutableStateOf(app.prefs.updateCheck) }
+    var beta by remember { mutableStateOf(app.prefs.betaUpdates) }
+    val updateState by app.updates.state.collectAsState()
+    val offer by app.updates.offer.collectAsState()
     var error by remember { mutableStateOf<String?>(null) }
     val phoneId = remember { runCatching { app.core.phoneId() }.getOrDefault("?") }
+
+    // Applied right away (Check now uses them) and again with Done.
+    fun saveUpdates() {
+        val betaChanged = beta != app.prefs.betaUpdates
+        app.prefs.updateCheck = updateCheck
+        app.prefs.betaUpdates = beta
+        if (!updateCheck) app.updates.forget() else if (betaChanged) app.updates.reevaluate()
+    }
 
     fun done() {
         val list = relays.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
@@ -303,6 +322,7 @@ fun AppSettingsDialog(app: DishusApp, onClose: () -> Unit) {
             app.prefs.allowScreenshots = shots
             app.screenshotsAllowed.value = shots
             app.prefs.pointerSpeed = speed
+            saveUpdates()
             onClose()
         } catch (e: Exception) {
             error = e.message ?: "Could not save"
@@ -335,6 +355,28 @@ fun AppSettingsDialog(app: DishusApp, onClose: () -> Unit) {
                 SwitchRow("Direct connections only", noRelay) { noRelay = it }
                 RowDivider()
                 Box(Modifier.padding(12.dp)) { Field(relays, "https://relay.example", minLines = 2) { relays = it } }
+            }
+            Section(
+                "Updates",
+                footer = "Asks GitHub's release list at most once a day. Sends nothing but the app version; GitHub sees your IP address.",
+            ) {
+                SwitchRow("Check for updates", updateCheck) { updateCheck = it; saveUpdates() }
+                RowDivider()
+                SwitchRow("Beta updates", beta) { beta = it; saveUpdates() }
+                RowDivider()
+                val last = app.prefs.lastUpdateCheck
+                ListRow(
+                    if (updateState == org.dishus.app.data.Updates.State.Checking) "Checking…" else "Check now",
+                    enabled = updateCheck && updateState != org.dishus.app.data.Updates.State.Checking,
+                    subtitle = when (val st = updateState) {
+                        is org.dishus.app.data.Updates.State.Failed -> st.message
+                        else -> offer?.let { "DiShus ${it.version} is available (see the home screen)" }
+                            ?: if (last > 0) "Up to date (${org.dishus.app.BuildConfig.VERSION_NAME}) · checked ${android.text.format.DateUtils.getRelativeTimeSpanString(last)}"
+                            else "This is ${org.dishus.app.BuildConfig.VERSION_NAME}"
+                    },
+                    subtitleColor = if (updateState is org.dishus.app.data.Updates.State.Failed) P.accent else null,
+                    onClick = { saveUpdates(); app.updates.clearError(); app.updates.checkNow() },
+                )
             }
             Section("This phone", footer = "Shown by dishus list on the PC.") {
                 Text(

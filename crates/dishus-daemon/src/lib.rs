@@ -25,6 +25,7 @@ pub mod pairing;
 pub mod paths;
 pub mod session;
 pub mod state;
+pub mod updates;
 
 #[cfg(all(feature = "uinput", not(windows)))]
 pub mod input;

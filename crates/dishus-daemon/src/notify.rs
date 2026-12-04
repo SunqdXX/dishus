@@ -17,6 +17,12 @@ impl Notifier {
         Self { tx: None }
     }
 
+    /// For tests: notifications go to the returned receiver instead of the desktop.
+    pub fn channel() -> (Self, mpsc::Receiver<(String, String)>) {
+        let (tx, rx) = mpsc::channel(32);
+        (Self { tx: Some(tx) }, rx)
+    }
+
     /// Spawn the background sender: a thread showing Windows toasts.
     #[cfg(windows)]
     pub fn spawn() -> Self {
