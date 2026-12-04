@@ -201,6 +201,34 @@ recording.
 
 Details and known weak spots: [docs/SECURITY.md](docs/SECURITY.md).
 
+### Threat model
+
+**A phone you paired**, or anyone holding it while the app is unlocked, can do what you can do
+at the PC: see the screen, hear the sound, type, click, and send files into Downloads/DiShus.
+It can't:
+
+- power off, suspend or wake the PC with keys;
+- save a file anywhere but Downloads/DiShus, overwrite a file, or make the PC open or run one
+  (names with `../`, absolute or `C:\` paths, links or Windows device names become plain names
+  in that folder; tested);
+- keep access after `dishus revoke` or `dishus kill`.
+
+**A PC you paired** can offer files to the phone. You accept each one; it's saved only in the
+phone's Downloads/DiShus with the same name rules, at most 4 GB, and only if 1 GB would stay free.
+
+**A stranger on the network or the internet** can reach the PC's UDP port and start a QUIC
+handshake. They can't get any further without a paired key: unknown keys are dropped right
+after the handshake, before any DiShus message is read. They can't read or change your traffic
+(TLS 1.3 end to end, relays included) or reuse a pairing code (one use, 60 seconds, closed after
+three wrong codes). A relay sees which keys talk, when and how much, but not what.
+
+**Another user on the same PC** can't use the DiShus control socket or read its keys. If you ran
+`dishus setup-input`, whoever sits at the PC can create virtual keyboards and mice.
+
+**Not audited yet:** nobody outside the project has reviewed DiShus: not the protocol, the PC
+side, the app, nor how it uses iroh. File send is beta. How the PC holds up against a flood of
+packets hasn't been measured.
+
 ## When something goes wrong
 
 Start with `dishus doctor` (checks what's missing) and `dishus status`. Logs: `journalctl --user

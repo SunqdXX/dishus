@@ -33,6 +33,8 @@ jobs:
         run: cargo test --workspace
       - name: Daemon without platform features
         run: cargo test -p dishus-daemon --no-default-features
+      - name: Phone core with its app bindings (name and size checks the app calls)
+        run: cargo test -p dishus-core --features ffi --lib
 
   deb:
     # The .deb, built where it is meant to run (Ubuntu 24.04's glibc), then installed with apt:

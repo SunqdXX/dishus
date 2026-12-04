@@ -1182,6 +1182,55 @@ async fn files_are_refused_while_turned_off() {
     );
 }
 
+/// A hostile phone offers names that try to leave the save folder, over the real protocol.
+/// Each file is saved, and only ever as a plain name directly inside Downloads/DiShus.
+#[tokio::test(flavor = "multi_thread")]
+async fn hostile_file_names_never_leave_the_save_folder() {
+    let pc = Pc::start_files(1).await;
+    let (conn, _info, _ep, _p) = raw_v3(&pc).await;
+    let dir = pc.files_dir();
+    let around = dir.parent().unwrap().to_path_buf();
+    let before = tree(&around);
+    let names = [
+        "../../escape.txt",
+        "/etc/passwd",
+        "C:\\Windows\\System32\\evil.dll",
+        "\\\\server\\share\\x.txt",
+        "..",
+        ".bashrc",
+        "NUL",
+        "a\u{2215}..\u{2215}b.txt",
+        "photo\u{202E}gpj.exe",
+        &"long/".repeat(200),
+    ];
+    for raw in names {
+        let (answer, result) = raw_send(&conn, raw, 3, b"abc").await;
+        assert_eq!(answer, FileAnswer::Accept, "{raw:?}");
+        let Some(FileResult::Saved { name }) = result else {
+            panic!("{raw:?} not saved: {result:?}")
+        };
+        assert!(
+            !name.contains(['/', '\\']) && !name.starts_with('.'),
+            "{name:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(&name)).unwrap(), b"abc", "{raw:?}");
+    }
+    let leaf = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let new: Vec<_> = tree(&around)
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect();
+    for p in &new {
+        assert!(
+            p == &leaf
+                || p.strip_prefix(&format!("{leaf}/"))
+                    .is_some_and(|f| !f.contains('/')),
+            "{p:?} is outside {leaf}/ or in a subfolder"
+        );
+    }
+    assert_eq!(pc.received().len(), names.len());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn received_files_keep_their_bytes_and_never_overwrite() {
     let pc = Pc::start_files(1).await;

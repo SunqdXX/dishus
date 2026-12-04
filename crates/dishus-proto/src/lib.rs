@@ -21,6 +21,7 @@
 //! [`session_version`] and `>=`, never with an equality test on one ALPN.
 
 pub mod audio;
+pub mod filename;
 pub mod files;
 pub mod frame;
 pub mod ipc;

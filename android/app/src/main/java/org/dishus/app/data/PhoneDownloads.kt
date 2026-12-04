@@ -19,23 +19,13 @@ import java.io.OutputStream
  * overwritten. Android 9: the app's own Downloads/DiShus folder, numbered the same way.
  */
 object PhoneDownloads {
-    /** Largest file the phone takes from the PC. */
-    const val MAX_BYTES = 4096L shl 20
-    /** Space left over after a file, so the phone never fills up. */
-    const val SPARE_BYTES = 1024L shl 20
-
     class Target(val uri: Uri?, val file: File?, val out: OutputStream, val mime: String)
 
     fun freeBytes(): Long = StatFs(Environment.getExternalStorageDirectory().path).availableBytes
 
-    /** Last path part only, no control or path characters, no leading dots, at most 200 bytes. */
-    fun cleanName(raw: String): String {
-        var n = raw.substringAfterLast('/').substringAfterLast('\\')
-            .filter { it >= ' ' && it != '\u007f' && it !in "<>:\"|?*" && it !in '‪'..'‮' && it !in '⁦'..'⁩' }
-            .trim().trimStart('.')
-        while (n.toByteArray().size > 200) n = n.dropLast(1)
-        return n.ifBlank { "file" }
-    }
+    /** The PC's own rules, from the core (one implementation, tested there): a plain name for
+     *  a file directly in Downloads/DiShus, never a path, hidden file or disguised name. */
+    fun cleanName(raw: String): String = uniffi.dishus_core.cleanFileName(raw)
 
     private fun mimeOf(name: String): String =
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())

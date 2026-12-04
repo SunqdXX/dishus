@@ -389,6 +389,31 @@ Downloads/DiShus, are never opened or executable and never replace anything; `en
 turns it off. Tests: config default and explicit off, and the two "turned off" e2e tests now
 set it off explicitly.
 
+## After 0.69 (owner's order, 2026-12-04)
+
+`readme-0.4` was fast-forwarded into main on 2026-12-03 and 0.69 is published as a pre-release.
+
+1. File send path safety. The name cleaning moved from the daemon to `dishus-proto/src/filename.rs`
+   and the phone now uses it too, through the core (`clean_file_name`); before, the app had its own
+   weaker copy (fewer invisible characters, a length cut that could split a character, no
+   extension kept). Look-alike slashes (U+2044, U+2215, U+29F8, U+FF0F, U+FF3C) and the line and
+   paragraph separators are dropped too. Found and fixed on the phone: the app turned the offered
+   size into a Kotlin Long, so a size above 2^63 became negative and passed both the 4 GB and the
+   free-space check; the check is now `check_incoming_file` in the core, in 64-bit numbers.
+   Tests: hostile-name table (../, absolute, C:\, C:x, \\server, \\?\, :streams, ., .., hidden
+   names, device names incl. COM¹, RLO, zero width, look-alike slashes, NUL, ESC, CR/LF,
+   combining marks, empty), long names (199 to 10,000 units of 1 to 4-byte characters), 50,000
+   random hostile names, all checked against the same promises (one plain name in the folder,
+   Linux and Windows rules, numbered and .part names too); on disk: hostile names leave nothing
+   outside the folder; links in the folder (to a file, dangling, as the .part, to a folder) are
+   never written through and stay as they were; sizes up to 2^64-1 refused without overflow on
+   both sides; e2e over QUIC with a hostile raw phone. The tests were checked by breaking the
+   cleaner twice (no dot trimming: 4 failed; no device rename: 3 failed). CI now also runs the
+   core's tests with its app bindings (`--features ffi`), which `--workspace` never compiled.
+   README: threat model section. SECURITY.md: received files section and threat rows for files;
+   corrected: it claimed `PrivateTmp` (not set, see the unit) and an Android path "never run on a
+   device".
+
 ## File send, phone to PC (branch file-send 2026-11-14; merged into `next` 2026-12-02)
 
 Built on `audio-watchdog` (main plus the sound restart fix), nothing from `windows-sound`.

@@ -489,19 +489,18 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
     /** One file from the PC: ask, then save into Downloads/DiShus; nothing is kept unless complete. */
     private suspend fun receive(f: IncomingFile) {
         val name = PhoneDownloads.cleanName(f.name())
-        val size = f.size().toLong()
-        when {
-            size > PhoneDownloads.MAX_BYTES -> {
-                runCatching { f.decline(DeclineReason.TooBig(PhoneDownloads.MAX_BYTES.toULong())) }
-                showNotice("The PC tried to send $name (${mb(size)}). Files from the PC can be up to ${PhoneDownloads.MAX_BYTES shr 20} MB.")
-                return
-            }
-            PhoneDownloads.freeBytes() - size < PhoneDownloads.SPARE_BYTES -> {
-                runCatching { f.decline(DeclineReason.NoSpace) }
-                showNotice("The PC tried to send $name (${mb(size)}), but there isn't enough free space on this phone.")
-                return
-            }
+        // checked in the core with whole 64-bit sizes: as a Long, a huge size turns negative
+        val no = uniffi.dishus_core.checkIncomingFile(f.size(), PhoneDownloads.freeBytes().coerceAtLeast(0).toULong())
+        if (no != null) {
+            runCatching { f.decline(no) }
+            val shown = if (f.size() > Long.MAX_VALUE.toULong()) "more than 9 EB" else mb(f.size().toLong())
+            showNotice(
+                if (no is DeclineReason.TooBig) "The PC tried to send $name ($shown). Files from the PC can be up to ${no.maxBytes shr 20} MB."
+                else "The PC tried to send $name ($shown), but there isn't enough free space on this phone."
+            )
+            return
         }
+        val size = f.size().toLong() // at most 4 GB here
         val reply = kotlinx.coroutines.CompletableDeferred<Boolean>()
         offerReply = reply
         _ui.value = _ui.value.copy(offer = Offer(name, size))

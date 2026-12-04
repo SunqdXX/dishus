@@ -14,7 +14,8 @@ make it easy to cut a device off.
 | A thief with the phone, locked | the encrypted vault blob | the phone's private key without the app password, or the Android Keystore key (hardware-bound) |
 | A thief with the phone, unlocked | use it until auto-lock, or until the owner runs `dishus revoke` / `dishus kill` | keep access after revoke or kill |
 | Other local users on the PC | — | talk to the daemon's control socket (0600 + peer-uid check), or read its keys (0600 in 0700 dirs) |
-| A malicious or compromised paired phone | send keyboard and mouse input (this is the product) | power off or suspend the PC through keys, crash or memory-exhaust the daemon with malformed frames |
+| A malicious or compromised paired phone | send keyboard and mouse input (this is the product); send files into Downloads/DiShus | power off or suspend the PC through keys, crash or memory-exhaust the daemon with malformed frames, write anywhere but Downloads/DiShus, overwrite a file, make the PC open or run a file |
+| A malicious or compromised paired PC | offer files to the phone (the user accepts each one) | save anywhere but the phone's Downloads/DiShus, overwrite a file, offer more than 4 GB or more than leaves 1 GB free (checked when offered) |
 
 **Out of scope:**
 - A compromised PC user account. It owns the daemon anyway.
@@ -117,6 +118,20 @@ What the PC stores:
   FFI. Secrets are zeroized (`zeroize`).
   Tokens are redacted in `Debug` output, and no secret is ever logged.
 
+## Received files
+
+A file's name comes from the other side and is only a wish. Both the PC and the phone clean it
+with the same code (`dishus-proto/src/filename.rs`; the phone calls it through the core), so the
+result is one plain name directly inside Downloads/DiShus: no `/` or `\`, no `..`, no absolute
+or `C:` / `\\server` paths, no `:` streams, no leading dots (hidden files), no control,
+direction-override, zero-width or look-alike-slash characters, no Windows device names, at most
+200 bytes. Tested with a table of attack names, 50,000 random hostile names, real files on disk
+and the full protocol over QUIC. On the PC the data goes to a new `.part` file created with
+`O_EXCL` (an existing file or link there makes it pick another name) and is moved into place
+with a no-replace rename, so links in the folder are never written through and nothing is
+overwritten. Sizes are checked as 64-bit numbers before anything is written, on both sides; a
+sender that sends more than it announced is cut off and the partial file deleted.
+
 ## Local attack surface
 
 - **Control socket.** `$XDG_RUNTIME_DIR/dishus/control.sock`, mode `0600`. It also checks the
@@ -128,8 +143,8 @@ What the PC stores:
   down the process that owns uinput and the network endpoint.
 - **systemd hardening** (`packaging/systemd/dishus.service`):
   - `NoNewPrivileges`, empty `CapabilityBoundingSet`
-  - `ProtectSystem=strict`, `ProtectHome=read-only` with only the dishus dirs writable,
-    `PrivateTmp`
+  - `ProtectSystem=strict`, `ProtectHome=read-only` with only the dishus dirs and `~/Downloads`
+    (files from the phone) writable
   - kernel, clock and hostname protection
   - `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`, `RestrictNamespaces`,
     `RestrictRealtime`, `RestrictSUIDSGID`
@@ -137,6 +152,8 @@ What the PC stores:
   - Not set, deliberately:
     - `PrivateDevices`: it would hide `/dev/uinput` and the GPU.
     - `MemoryDenyWriteExecute`: the NVIDIA/CUDA user-space driver JIT-compiles and needs W+X pages.
+    - `PrivateTmp`: it hides the X11 session's auth cookie, which some display managers keep in
+      `/tmp`.
 - **uinput access.** Only the logged-in seat user gets it, through the optional udev `uaccess`
   rule; it is not world-writable.
 
@@ -178,8 +195,8 @@ What the PC stores:
 - **Unlocked phone.** Anyone holding an unlocked, connected phone can control the PC until
   auto-lock or revoke. That is inherent to the product.
 - **Seat-wide input.** Input goes to the whole seat via uinput, not to one application.
-- **Unreviewed Android path.** The Android security path has **not been compiled or tested on a
-  device yet**. Treat it as unreviewed.
+- **Unreviewed Android path.** The app's security path (vault, Keystore, biometric unlock) runs
+  on our own phones every day but nobody else has reviewed it.
 - **No external audit.**
 
 ## Reporting

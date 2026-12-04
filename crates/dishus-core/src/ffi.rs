@@ -445,7 +445,7 @@ pub struct FilesInfo {
 }
 
 /// Why the phone says no to a file from the PC.
-#[derive(Debug, Clone, Copy, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DeclineReason {
     /// The user said no, or didn't answer.
     Declined,
@@ -453,6 +453,33 @@ pub enum DeclineReason {
     TooBig {
         max_bytes: u64,
     },
+}
+
+/// Largest file the phone takes from the PC.
+pub const PHONE_MAX_FILE: u64 = 4 << 30;
+/// Space the phone keeps free after a file from the PC.
+pub const PHONE_SPARE: u64 = 1 << 30;
+
+/// The name the phone saves a file from the PC as: the same rules as on the PC
+/// ([`dishus_proto::filename::clean_name`]), so never a path, never hidden, never a disguise.
+#[uniffi::export]
+pub fn clean_file_name(raw: String) -> String {
+    dishus_proto::filename::clean_name(&raw)
+}
+
+/// Should the phone refuse a file of `size` bytes from the PC, with `free_bytes` free? Done
+/// here in whole 64-bit numbers: in Kotlin a size above 2^63 would turn negative and pass.
+#[uniffi::export]
+pub fn check_incoming_file(size: u64, free_bytes: u64) -> Option<DeclineReason> {
+    if size > PHONE_MAX_FILE {
+        Some(DeclineReason::TooBig {
+            max_bytes: PHONE_MAX_FILE,
+        })
+    } else if free_bytes < size.saturating_add(PHONE_SPARE) {
+        Some(DeclineReason::NoSpace)
+    } else {
+        None
+    }
 }
 
 /// A file the PC offers. Cancelled (the PC is told) by `cancel` or when destroyed unfinished.
@@ -916,5 +943,44 @@ impl RemoteSession {
     pub async fn disconnect(&self) {
         let s = self.session.clone();
         let _ = self.handle.spawn(async move { s.close().await }).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_phone_refuses_huge_or_unaffordable_files() {
+        let plenty = u64::MAX;
+        assert_eq!(check_incoming_file(0, plenty), None);
+        assert_eq!(check_incoming_file(PHONE_MAX_FILE, plenty), None);
+        // sizes a PC could announce, including ones that are negative as a Kotlin Long
+        for size in [PHONE_MAX_FILE + 1, 1 << 63, u64::MAX - 1, u64::MAX] {
+            assert_eq!(
+                check_incoming_file(size, plenty),
+                Some(DeclineReason::TooBig {
+                    max_bytes: PHONE_MAX_FILE
+                }),
+                "{size}"
+            );
+        }
+        assert_eq!(
+            check_incoming_file(10, PHONE_SPARE + 9),
+            Some(DeclineReason::NoSpace)
+        );
+        assert_eq!(check_incoming_file(10, PHONE_SPARE + 10), None);
+        assert_eq!(check_incoming_file(10, 0), Some(DeclineReason::NoSpace));
+    }
+
+    #[test]
+    fn the_phone_cleans_names_like_the_pc() {
+        assert_eq!(clean_file_name("../../sdcard/DCIM/x.jpg".into()), "x.jpg");
+        assert_eq!(clean_file_name(".nomedia".into()), "nomedia");
+        assert_eq!(
+            clean_file_name("report\u{202E}fdp.apk".into()),
+            "reportfdp.apk"
+        );
+        assert_eq!(clean_file_name(String::new()), "file");
     }
 }

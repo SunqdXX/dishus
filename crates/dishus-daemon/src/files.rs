@@ -26,100 +26,18 @@ use tokio::{
 };
 
 use dishus_proto::{
-    files::{
-        CANCELLED, FileAnswer, FileOffer, FileRefusal, FileResult, MAX_FILE_FRAME, MAX_SAVED_NAME,
-    },
+    files::{CANCELLED, FileAnswer, FileOffer, FileRefusal, FileResult, MAX_FILE_FRAME},
     read_frame, write_frame,
 };
 
 use crate::state::AppState;
 
+pub use dishus_proto::filename::{MAX_NAME_BYTES, clean_name, numbered};
+
 /// Keep at least this much disk free after a file.
 pub const SPARE_BYTES: u64 = 1 << 30;
-/// Longest name we save (bytes), leaving room for " (123)" and ".part".
-pub const MAX_NAME_BYTES: usize = 200;
-const _: () = assert!(MAX_NAME_BYTES + 16 <= MAX_SAVED_NAME);
 /// Give up on a free name after this many tries.
 const MAX_NUMBER: u32 = 9999;
-
-/// Characters left out of names: control characters, what Windows forbids, and invisible
-/// characters that can disguise a name (a right-to-left override shows "evil\u{202E}gpj.exe" as
-/// "evilexe.jpg").
-fn unwanted(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\')
-        || matches!(c,
-            '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
-}
-
-/// Windows device names; "CON.txt" opens the console there. Checked on every OS so a name
-/// that is fine here stays fine when copied to Windows.
-fn is_device_name(name: &str) -> bool {
-    let base = name.split('.').next().unwrap_or("").trim_end();
-    let upper = base.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || ((upper.starts_with("COM") || upper.starts_with("LPT"))
-        && upper.chars().count() == 4
-        && upper[3..]
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³')))
-}
-
-fn trim_edges(s: &str) -> &str {
-    s.trim_matches(|c: char| c == '.' || c.is_whitespace())
-}
-
-/// Largest prefix of `s` that fits in `max` bytes.
-fn cut(s: &str, max: usize) -> &str {
-    let mut end = max.min(s.len());
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-/// "stem", ".ext" (the extension is from the last dot; a leading dot is no extension).
-fn split_ext(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(i) if i > 0 => name.split_at(i),
-        _ => (name, ""),
-    }
-}
-
-/// Make a phone-supplied name safe to create on Linux and Windows.
-pub fn clean_name(raw: &str) -> String {
-    let last = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let kept: String = last.chars().filter(|c| !unwanted(*c)).collect();
-    let mut name = trim_edges(&kept).to_owned();
-    if is_device_name(&name) {
-        name.insert(0, '_');
-    }
-    if name.len() > MAX_NAME_BYTES {
-        let (stem, ext) = split_ext(&name);
-        name = if ext.len() <= 16 {
-            let stem = trim_edges(cut(stem, MAX_NAME_BYTES - ext.len()));
-            format!("{stem}{ext}")
-        } else {
-            trim_edges(cut(&name, MAX_NAME_BYTES)).to_owned()
-        };
-    }
-    if name.is_empty() {
-        name = "file".into();
-    }
-    name
-}
-
-/// `n` = 0: the name itself; otherwise "stem (n).ext".
-pub fn numbered(name: &str, n: u32) -> String {
-    if n == 0 {
-        return name.to_owned();
-    }
-    let (stem, ext) = split_ext(name);
-    format!("{stem} ({n}){ext}")
-}
 
 /// May a file of `size` bytes come in? `free`: free bytes where it would go.
 pub fn admit(enabled: bool, max_bytes: u64, size: u64, free: u64) -> Result<(), FileRefusal> {
@@ -257,8 +175,6 @@ pub async fn serve(conn: Connection, state: Arc<AppState>, who: String) {
     }
 }
 
-/// The transfer slot, if it frees up within [`BUSY_WAIT`]. Dropping the permit frees it,
-/// however the transfer ends.
 /// What to do about a save that failed. The systemd unit lets the service write only in
 /// ~/Downloads; a Downloads folder with another name needs a line in a drop-in.
 fn save_error_hint(e: &io::Error) -> &'static str {
@@ -270,6 +186,8 @@ fn save_error_hint(e: &io::Error) -> &'static str {
     }
 }
 
+/// The transfer slot, if it frees up within [`BUSY_WAIT`]. Dropping the permit frees it,
+/// however the transfer ends.
 async fn take_turn(slot: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
     timeout(BUSY_WAIT, slot.clone().acquire_owned())
         .await
@@ -596,80 +514,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_normal_names() {
-        assert_eq!(clean_name("holiday.jpg"), "holiday.jpg");
-        assert_eq!(clean_name("Résumé final v2.pdf"), "Résumé final v2.pdf");
-        assert_eq!(clean_name("archive.tar.gz"), "archive.tar.gz");
-    }
-
-    #[test]
-    fn drops_folders_and_dots() {
-        assert_eq!(clean_name("../../x"), "x");
-        assert_eq!(clean_name("..\\..\\x"), "x");
-        assert_eq!(clean_name("/etc/passwd"), "passwd");
-        assert_eq!(clean_name("C:\\Windows\\evil.dll"), "evil.dll");
-        assert_eq!(clean_name("a/b\\c.txt"), "c.txt");
-        assert_eq!(clean_name(".bashrc"), "bashrc");
-        assert_eq!(clean_name("..."), "file");
-        assert_eq!(clean_name(".."), "file");
-        assert_eq!(clean_name("dir/"), "file");
-        assert_eq!(clean_name("  name.txt  "), "name.txt");
-        assert_eq!(clean_name("name.txt..."), "name.txt");
-    }
-
-    #[test]
-    fn drops_characters_windows_or_terminals_choke_on() {
-        assert_eq!(clean_name("a:b.txt"), "ab.txt");
-        assert_eq!(clean_name("what?*<>|\".txt"), "what.txt");
-        assert_eq!(clean_name("line\nbreak\u{7}.txt"), "linebreak.txt");
-        // Right-to-left override: "evil\u{202E}gpj.exe" shows as "evilexe.jpg".
-        assert_eq!(clean_name("evil\u{202E}gpj.exe"), "evilgpj.exe");
-        assert_eq!(clean_name("zero\u{200B}width\u{FEFF}.txt"), "zerowidth.txt");
-        assert_eq!(clean_name(""), "file");
-        assert_eq!(clean_name("\u{0}"), "file");
-    }
-
-    #[test]
-    fn renames_windows_device_names_everywhere() {
-        for n in [
-            "CON",
-            "con.txt",
-            "PRN.log",
-            "aux",
-            "NUL.tar.gz",
-            "COM1",
-            "lpt9.x",
-        ] {
-            let c = clean_name(n);
-            assert_eq!(c, format!("_{n}"), "{n}");
-        }
-        assert_eq!(clean_name("CONSOLE.txt"), "CONSOLE.txt");
-        assert_eq!(clean_name("com10"), "com10");
-        assert_eq!(clean_name("nul "), "_nul");
-    }
-
-    #[test]
-    fn shortens_long_names_keeping_the_extension() {
-        let long = format!("{}.mp4", "é".repeat(300)); // 600 bytes + ".mp4"
-        let c = clean_name(&long);
-        assert!(c.len() <= MAX_NAME_BYTES, "{}", c.len());
-        assert!(c.ends_with(".mp4"), "{c}");
-        assert!(c.starts_with("éé"));
-        // a silly "extension" is not kept whole
-        let c = clean_name(&format!("a.{}", "x".repeat(300)));
-        assert!(c.len() <= MAX_NAME_BYTES);
-        assert!(c.starts_with("a."));
-    }
-
-    #[test]
-    fn numbering() {
-        assert_eq!(numbered("a.txt", 0), "a.txt");
-        assert_eq!(numbered("a.txt", 1), "a (1).txt");
-        assert_eq!(numbered("archive.tar.gz", 2), "archive.tar (2).gz");
-        assert_eq!(numbered("README", 3), "README (3)");
-    }
-
-    #[test]
     fn admission() {
         let max = 2048 << 20;
         assert_eq!(admit(false, max, 1, u64::MAX), Err(FileRefusal::Disabled));
@@ -692,6 +536,118 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    /// Every file under `root`, relative, sorted.
+    fn all_files(root: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.symlink_metadata().unwrap().is_dir() {
+                    stack.push(p);
+                } else {
+                    out.push(p.strip_prefix(root).unwrap().display().to_string());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn hostile_names_only_ever_land_in_the_save_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let downloads = t.path().join("Downloads");
+        let dir = downloads.join("DiShus");
+        fs::create_dir_all(&downloads).unwrap();
+        fs::write(downloads.join("keep.txt"), b"keep").unwrap();
+        let hostile = [
+            "../keep.txt",
+            "../../escape.txt",
+            "/etc/passwd",
+            "C:\\Windows\\evil.dll",
+            "\\\\server\\share\\x.txt",
+            "..",
+            ".bashrc",
+            "CON",
+            "a\u{2215}..\u{2215}b",
+            "photo\u{202E}gpj.exe",
+        ];
+        let mut saved = Vec::new();
+        for raw in hostile {
+            let mut f = Incoming::create(&dir, &clean_name(raw)).unwrap();
+            f.write(raw.as_bytes()).unwrap();
+            let name = f.commit().unwrap();
+            assert_eq!(dir.join(&name).parent(), Some(dir.as_path()), "{raw:?}");
+            assert_eq!(fs::read(dir.join(&name)).unwrap(), raw.as_bytes());
+            saved.push(format!("Downloads/DiShus/{name}"));
+        }
+        saved.push("Downloads/keep.txt".into());
+        saved.sort();
+        assert_eq!(all_files(t.path()), saved, "nothing outside DiShus/");
+        assert_eq!(fs::read(downloads.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    /// Someone with access to this PC put links in the save folder. They are never written
+    /// through: the new file gets another name and the link and its target stay as they were.
+    #[cfg(unix)]
+    #[test]
+    fn links_in_the_save_folder_are_never_followed() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let (dir, outside) = (t.path().join("DiShus"), t.path().join("outside"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("target.txt"), b"secret").unwrap();
+        symlink(outside.join("target.txt"), dir.join("a.txt")).unwrap(); // to a file
+        symlink(outside.join("new.txt"), dir.join("b.txt")).unwrap(); // dangling
+        symlink(outside.join("part.txt"), dir.join("c.txt.part")).unwrap(); // as the temp file
+        symlink(&outside, dir.join("sub")).unwrap(); // to a folder
+        let mut names = Vec::new();
+        for raw in ["a.txt", "b.txt", "c.txt", "sub/d.txt", "sub"] {
+            let mut f = Incoming::create(&dir, &clean_name(raw)).unwrap();
+            f.write(b"from the phone").unwrap();
+            names.push(f.commit().unwrap());
+        }
+        assert_eq!(
+            names,
+            ["a (1).txt", "b (1).txt", "c.txt", "d.txt", "sub (1)"]
+        );
+        for n in &names {
+            let m = dir.join(n).symlink_metadata().unwrap();
+            assert!(m.is_file() && !m.file_type().is_symlink(), "{n}");
+        }
+        assert_eq!(
+            all_files(&outside),
+            ["target.txt"],
+            "nothing written outside"
+        );
+        assert_eq!(fs::read(outside.join("target.txt")).unwrap(), b"secret");
+        for (link, to) in [
+            ("a.txt", "target.txt"),
+            ("b.txt", "new.txt"),
+            ("c.txt.part", "part.txt"),
+        ] {
+            assert_eq!(fs::read_link(dir.join(link)).unwrap(), outside.join(to));
+        }
+    }
+
+    #[test]
+    fn huge_sizes_are_refused_without_overflow() {
+        let max = 2048 << 20;
+        for size in [max + 1, 1 << 63, u64::MAX - SPARE_BYTES, u64::MAX] {
+            assert_eq!(
+                admit(true, max, size, u64::MAX),
+                Err(FileRefusal::TooBig { max_bytes: max }),
+                "{size}"
+            );
+        }
+        // the largest limit the config allows (1 TiB) and a disk that claims to be endless
+        let max = 1_048_576 << 20;
+        assert_eq!(admit(true, max, max, u64::MAX), Ok(()));
+        assert_eq!(admit(true, max, max, max), Err(FileRefusal::NoSpace));
     }
 
     #[test]
