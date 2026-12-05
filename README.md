@@ -13,8 +13,7 @@ The phone shows the PC's screen and plays its sound. The top half is a touchpad,
 a full PC keyboard. It connects straight to your own PC, without an account, a server of ours or
 port forwarding. Free and open source.
 
-<!-- MEDIA (owner supplies): docs/media/hero.gif. The phone typing a command into the PC's
-     terminal and the touchpad moving the pointer. GIF under 8 MB, about 800 px wide. -->
+<p align="center"><img src="docs/media/hero.gif" alt="DiShus: your PC, in your pocket" width="600"></p>
 
 <!-- MEDIA (owner supplies): app screenshots in docs/media/, without personal PC names or IDs:
      screen-home.png (PC list), screen-remote.png (picture + keyboard),
