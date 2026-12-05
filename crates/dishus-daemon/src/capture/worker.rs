@@ -135,10 +135,16 @@ pub async fn run(mode: &str, opts: WorkerOptions) -> Result<()> {
         }
         "setup" => {
             let ev = match portal::open(&opts, true).await {
-                Ok(s) if s.token_stored => WorkerEvent::Info(format!(
-                    "screen-capture permission stored for {} monitor(s)",
-                    s.monitors().len()
-                )),
+                Ok(s) if s.token_stored => {
+                    let n = s.monitors().len();
+                    WorkerEvent::Info(match s.geometry().missing(n) {
+                        Some((shared, all)) => format!(
+                            "screen-capture permission stored for {shared} of {all} monitors; \
+                             run `dishus setup-capture` again and pick a monitor not shared yet"
+                        ),
+                        None => format!("screen-capture permission stored for {n} monitor(s)"),
+                    })
+                }
                 Ok(_) => WorkerEvent::Failed(
                     "capture was allowed, but NOT remembered: the picker returned no restore \
                      token, so the phone could not start capture without someone at the PC. Run \

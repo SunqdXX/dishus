@@ -10,6 +10,10 @@
   the bottom: tap it, or drag it up.
 - The gear opens quick settings: frame rate, quality, resolution, monitor, sound volume, files,
   capture, renew, direct or relay.
+- Several monitors: pick one in quick settings, or tap the monitor button on the remote screen
+  to go to the next. The pointer stays on the monitor you see, and the app remembers the
+  monitor for each PC. If one is missing, see
+  [Troubleshooting](TROUBLESHOOTING.md#the-phone-shows-only-one-of-my-monitors-linux).
 - Sound: the speaker button plays the PC's sound on the phone. While it's off, the PC records
   nothing. About 0.1 s behind the picture.
 - Lock screen: if your session locks, the phone shows the lock screen and you can type your

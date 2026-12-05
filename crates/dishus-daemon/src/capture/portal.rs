@@ -1,5 +1,9 @@
 //! xdg-desktop-portal ScreenCast → PipeWire. The first (interactive) run stores a restore token
 //! (`persist_mode = until revoked`); later runs pass it back so no dialog is shown.
+//!
+//! Some portals (xdg-desktop-portal-hyprland) share one monitor per request. Then
+//! `dishus setup-capture` asks again for each monitor not yet shared and keeps one token per
+//! request (`<token file>.2`, `.3`, ...); later runs restore all of them.
 
 use std::os::fd::OwnedFd;
 
@@ -27,22 +31,21 @@ impl From<ashpd::Error> for PortalError {
 }
 
 struct PwStream {
+    /// Which portal request (`PortalSession::parts`) the stream belongs to.
+    part: usize,
     node: u32,
     info: MonitorInfo,
     /// Position and size on the desktop, when the portal says.
     rect: Option<crate::layout::Rect>,
 }
 
-pub struct PortalSession {
-    /// Whether the portal returned a restore token and it was saved (so later sessions can
-    /// start capture without anyone at the PC).
-    pub token_stored: bool,
+/// One granted portal request.
+struct Part {
     session: Option<Session<Screencast>>,
     fd: OwnedFd,
-    streams: Vec<PwStream>,
 }
 
-impl Drop for PortalSession {
+impl Drop for Part {
     fn drop(&mut self) {
         if let Some(s) = self.session.take()
             && let Ok(rt) = tokio::runtime::Handle::try_current()
@@ -52,6 +55,14 @@ impl Drop for PortalSession {
             });
         }
     }
+}
+
+pub struct PortalSession {
+    /// Whether the portal returned a restore token and it was saved (so later sessions can
+    /// start capture without anyone at the PC).
+    pub token_stored: bool,
+    parts: Vec<Part>,
+    streams: Vec<PwStream>,
 }
 
 /// `XDG_CURRENT_DESKTOP` as the systemd user manager sees it *now*. The daemon starts at login,
@@ -108,6 +119,13 @@ fn token_file_for(base: &std::path::Path, desktop: Option<&str>) -> std::path::P
         }
         None => base.to_path_buf(),
     }
+}
+
+/// Token of the `n`th request (n >= 2) on portals that share one monitor per request.
+fn extra_token_file(base: &std::path::Path, n: usize) -> std::path::PathBuf {
+    let mut name = base.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{n}"));
+    base.with_file_name(name)
 }
 
 fn read_token(path: &std::path::Path) -> Result<Option<String>, PortalError> {
@@ -191,9 +209,77 @@ pub async fn open(opts: &WorkerOptions, interactive: bool) -> Result<PortalSessi
         _ => CursorMode::EMBEDDED,
     };
 
-    let session = proxy.create_session(Default::default()).await?;
+    let mut all = PortalSession {
+        token_stored: false,
+        parts: Vec::new(),
+        streams: Vec::new(),
+    };
     // Only for unattended (phone-initiated) opens; `dishus setup-capture` shows the real picker.
-    let _autoshare = (!interactive).then(AutoshareSignal::raise);
+    let first = request(&proxy, cursor, token.as_deref(), &token_file, !interactive).await?;
+    all.token_stored = first.stored;
+    all.add(first);
+    if all.streams.is_empty() {
+        return Err(PortalError::Other(anyhow!("portal granted no monitors")));
+    }
+    // More requests: the ones granted before, then (setup only) one per monitor still missing.
+    let connected = crate::layout::drm_connected(std::path::Path::new("/sys/class/drm"))
+        .and_then(|c| usize::try_from(c).ok())
+        .unwrap_or(0)
+        .min(dishus_proto::MAX_MONITORS);
+    for n in 2..=dishus_proto::MAX_MONITORS {
+        let file = extra_token_file(&token_file, n);
+        let saved = read_token(&file)?;
+        let missing = all.streams.len() < connected;
+        if saved.is_none() && !(interactive && missing) {
+            continue;
+        }
+        // A restore the portal refuses may show its picker: the signal answers it (a duplicate,
+        // dropped) instead of leaving a dialog on a PC nobody is at.
+        match request(&proxy, cursor, saved.as_deref(), &file, !interactive).await {
+            Ok(g) => {
+                if !all.add(g) {
+                    tracing::info!("portal: request {n} shares no new monitor; token dropped");
+                    let _ = std::fs::remove_file(&file);
+                }
+            }
+            // The user closed the picker, or the portal forgot the token: keep what we have.
+            Err(PortalError::Other(e)) => {
+                tracing::info!("portal: request {n} not granted: {e:#}");
+                if saved.is_none() {
+                    break;
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    all.order();
+    Ok(all)
+}
+
+/// What one portal request granted.
+struct Granted {
+    part: Part,
+    streams: Vec<Found>,
+    stored: bool,
+}
+
+/// A stream as the portal describes it.
+struct Found {
+    node: u32,
+    w: u32,
+    h: u32,
+    pos: Option<(i32, i32)>,
+}
+
+async fn request(
+    proxy: &Screencast,
+    cursor: CursorMode,
+    token: Option<&str>,
+    token_file: &std::path::Path,
+    autoshare: bool,
+) -> Result<Granted, PortalError> {
+    let session = proxy.create_session(Default::default()).await?;
+    let _autoshare = autoshare.then(AutoshareSignal::raise);
     proxy
         .select_sources(
             &session,
@@ -202,7 +288,7 @@ pub async fn open(opts: &WorkerOptions, interactive: bool) -> Result<PortalSessi
                 .set_sources(SourceType::MONITOR)
                 .set_multiple(true)
                 .set_persist_mode(PersistMode::ExplicitlyRevoked)
-                .set_restore_token(token.as_deref()),
+                .set_restore_token(token),
         )
         .await?
         .response()?;
@@ -210,8 +296,8 @@ pub async fn open(opts: &WorkerOptions, interactive: bool) -> Result<PortalSessi
         .start(&session, None, Default::default())
         .await?
         .response()?;
-    let token_stored = match resp.restore_token() {
-        Some(t) => match write_private(&token_file, t.as_bytes()) {
+    let stored = match resp.restore_token() {
+        Some(t) => match write_private(token_file, t.as_bytes()) {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!("could not store portal restore token: {e:#}");
@@ -226,50 +312,82 @@ pub async fn open(opts: &WorkerOptions, interactive: bool) -> Result<PortalSessi
             false
         }
     };
-    let mut streams = Vec::new();
-    for (i, s) in resp
+    let streams = resp
         .streams()
         .iter()
-        .enumerate()
         .take(dishus_proto::MAX_MONITORS)
-    {
-        let (w, h) = s
-            .size()
-            .map(|(w, h)| (w.max(0) as u32, h.max(0) as u32))
-            .unwrap_or((0, 0));
-        let rect = s
-            .position()
-            .map(|(x, y)| crate::layout::Rect { x, y, w, h });
-        tracing::info!("portal: monitor {} is {w}x{h} at {:?}", i + 1, s.position());
-        streams.push(PwStream {
-            node: s.pipe_wire_node_id(),
-            info: MonitorInfo {
-                index: i as u8,
-                name: format!("Monitor {}", i + 1),
-                width: w,
-                height: h,
-            },
-            rect,
-        });
-    }
-    if streams.is_empty() {
-        let _ = session.close().await;
-        return Err(PortalError::Other(anyhow!("portal granted no monitors")));
-    }
+        .map(|s| {
+            let (w, h) = s
+                .size()
+                .map(|(w, h)| (w.max(0) as u32, h.max(0) as u32))
+                .unwrap_or((0, 0));
+            Found {
+                node: s.pipe_wire_node_id(),
+                w,
+                h,
+                pos: s.position(),
+            }
+        })
+        .collect();
     let fd = proxy
         .open_pipe_wire_remote(&session, Default::default())
         .await
         .context("opening PipeWire remote")
         .map_err(PortalError::Other)?;
-    Ok(PortalSession {
-        token_stored,
-        session: Some(session),
-        fd,
+    Ok(Granted {
+        part: Part {
+            session: Some(session),
+            fd,
+        },
         streams,
+        stored,
     })
 }
 
 impl PortalSession {
+    /// Adds the monitors of `g` not shared yet (same position = same monitor). False if none.
+    fn add(&mut self, g: Granted) -> bool {
+        let part = self.parts.len();
+        let mut added = false;
+        for Found { node, w, h, pos } in g.streams {
+            let rect = pos.map(|(x, y)| crate::layout::Rect { x, y, w, h });
+            let dup = rect.is_some() && self.streams.iter().any(|s| s.rect == rect);
+            if dup || self.streams.len() >= dishus_proto::MAX_MONITORS {
+                continue;
+            }
+            tracing::info!("portal: monitor {w}x{h} at {pos:?}");
+            self.streams.push(PwStream {
+                part,
+                node,
+                info: MonitorInfo {
+                    index: 0,
+                    name: String::new(),
+                    width: w,
+                    height: h,
+                },
+                rect,
+            });
+            added = true;
+        }
+        if added {
+            self.parts.push(g.part);
+        }
+        added
+    }
+
+    /// Left to right (then top to bottom), so "Monitor 1" stays the same monitor whichever
+    /// request granted it.
+    fn order(&mut self) {
+        if self.streams.iter().all(|s| s.rect.is_some()) {
+            self.streams
+                .sort_by_key(|s| s.rect.map(|r| (r.x, r.y)).unwrap_or_default());
+        }
+        for (i, s) in self.streams.iter_mut().enumerate() {
+            s.info.index = i as u8;
+            s.info.name = format!("Monitor {}", i + 1);
+        }
+    }
+
     pub fn monitors(&self) -> Vec<MonitorInfo> {
         self.streams.iter().map(|s| s.info.clone()).collect()
     }
@@ -295,7 +413,7 @@ impl PortalSession {
             .context("no such monitor")?;
         Ok((
             Source::PipeWire {
-                fd: self.fd.try_clone()?,
+                fd: self.parts[s.part].fd.try_clone()?,
                 node: s.node,
             },
             (s.info.width > 0 && s.info.height > 0).then_some((s.info.width, s.info.height)),
@@ -306,6 +424,71 @@ impl PortalSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Stream = (u32, u32, u32, Option<(i32, i32)>);
+
+    fn granted(streams: &[Stream]) -> Granted {
+        Granted {
+            part: Part {
+                session: None,
+                fd: std::fs::File::open("/dev/null").unwrap().into(),
+            },
+            streams: streams
+                .iter()
+                .map(|&(node, w, h, pos)| Found { node, w, h, pos })
+                .collect(),
+            stored: true,
+        }
+    }
+
+    /// Hyprland's portal: one monitor per request, the right one granted first.
+    #[test]
+    fn monitors_from_several_requests_are_merged_left_to_right() {
+        let mut s = PortalSession {
+            token_stored: true,
+            parts: Vec::new(),
+            streams: Vec::new(),
+        };
+        assert!(s.add(granted(&[(40, 1080, 1920, Some((2560, 0)))])));
+        // the same monitor again (picked twice): nothing new, its request isn't kept
+        assert!(!s.add(granted(&[(41, 1080, 1920, Some((2560, 0)))])));
+        assert!(s.add(granted(&[(42, 2560, 1440, Some((0, 0)))])));
+        s.order();
+        let m = s.monitors();
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            (m[0].index, m[0].name.as_str(), m[0].width),
+            (0, "Monitor 1", 2560)
+        );
+        assert_eq!(
+            (m[1].index, m[1].name.as_str(), m[1].width),
+            (1, "Monitor 2", 1080)
+        );
+        assert_eq!(s.parts.len(), 2);
+        // each monitor reads from its own request's PipeWire connection
+        assert_eq!((s.streams[0].part, s.streams[0].node), (1, 42));
+        assert_eq!((s.streams[1].part, s.streams[1].node), (0, 40));
+        assert_eq!(s.geometry().rects.len(), 2);
+        assert_eq!(
+            extra_token_file(std::path::Path::new("/s/portal-restore-token-Hyprland"), 2),
+            std::path::Path::new("/s/portal-restore-token-Hyprland.2")
+        );
+    }
+
+    /// Without positions nothing can be matched or ordered: kept as the portal gave them.
+    #[test]
+    fn monitors_without_positions_are_kept_in_portal_order() {
+        let mut s = PortalSession {
+            token_stored: true,
+            parts: Vec::new(),
+            streams: Vec::new(),
+        };
+        assert!(s.add(granted(&[(7, 1920, 1080, None), (8, 1280, 1024, None)])));
+        s.order();
+        let m = s.monitors();
+        assert_eq!((m[0].width, m[1].width), (1920, 1280));
+        assert!(s.geometry().rects.is_empty());
+    }
 
     #[test]
     fn token_file_is_per_desktop() {

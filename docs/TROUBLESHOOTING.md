@@ -59,6 +59,19 @@ rm -f ~/.local/state/dishus/portal-restore-token*
 dishus setup-capture
 ```
 
+## The phone shows only one of my monitors (Linux)
+
+The screen-capture permission covers the monitors picked when it was given. Add the others at
+the PC, without pairing again:
+
+```sh
+dishus setup-capture
+```
+
+GNOME and KDE show one dialog: select every monitor. Hyprland shares one monitor per request,
+so it shows its picker once for each monitor not shared yet: pick a different one each time.
+The phone's monitor list updates the next time it connects.
+
 ## Hyprland: a screen-share popup on the PC
 
 Hyprland may show its "pick a screen" popup when the phone connects, with nobody there to click
