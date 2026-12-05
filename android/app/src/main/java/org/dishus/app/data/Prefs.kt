@@ -96,6 +96,10 @@ class Prefs(context: Context) {
             .putInt("max_height", v.maxHeight.toInt())
             .apply()
 
+    /** The monitor last watched on each PC (the old shared setting before the first switch). */
+    fun monitorFor(pcId: String): Int = sp.getInt("monitor_$pcId", sp.getInt("monitor", 0))
+    fun setMonitorFor(pcId: String, monitor: Int) = sp.edit().putInt("monitor_$pcId", monitor).apply()
+
     /** [s] as sent to the PC: "Phone" becomes the screen's shorter side in pixels, read now so it
      *  follows a foldable being opened or closed. The PC never scales up. */
     fun toSend(s: StreamSettings): StreamSettings {

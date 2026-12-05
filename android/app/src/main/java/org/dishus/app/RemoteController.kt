@@ -55,6 +55,8 @@ data class RemoteUi(
     val fps: Int = 0,
     val bitrateKbps: Int = 0,
     val monitors: List<Monitor> = emptyList(),
+    /** Index of the monitor being watched (the PC falls back to 0 if it's gone). */
+    val monitor: Int = 0,
     val expiresAt: Long = 0,
     val notice: String? = null,
     /** Set when retrying makes no sense (revoked, killed, expired). */
@@ -150,7 +152,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         while (currentCoroutineContext().isActive) {
             _ui.value = _ui.value.copy(status = "Connecting…", connected = false)
             val s = try {
-                app.core.connect(pcId, deviceName, app.prefs.toSend(app.prefs.stream))
+                app.core.connect(pcId, deviceName, app.prefs.toSend(stream()))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -236,6 +238,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                 is ControlEvent.Welcome -> _ui.value = _ui.value.copy(
                     connected = true, status = "Connected to ${ev.pcName}",
                     monitors = ev.monitors, expiresAt = ev.expiresAt.toLong(), fatal = false,
+                    monitor = stream().monitor.toInt().takeIf { it < ev.monitors.size } ?: 0,
                 )
                 is ControlEvent.StreamInfo -> {
                     _ui.value = _ui.value.copy(
@@ -725,9 +728,20 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         send { it.releaseAll() }
     }
 
+    /** The stream settings, with this PC's own monitor. */
+    fun stream(): StreamSettings = app.prefs.stream.copy(monitor = app.prefs.monitorFor(pcId).toUByte())
+
     fun applyStream(settings: StreamSettings) {
         app.prefs.stream = settings
+        app.prefs.setMonitorFor(pcId, settings.monitor.toInt())
+        _ui.value = _ui.value.copy(monitor = settings.monitor.toInt())
         send { it.setStream(app.prefs.toSend(settings)) }
+    }
+
+    /** The remote screen's monitor button: the next monitor, same connection. */
+    fun nextMonitor() {
+        val n = _ui.value.monitors.size
+        if (n > 1) applyStream(stream().copy(monitor = ((_ui.value.monitor + 1) % n).toUByte()))
     }
 
     fun renew(days: Int) = send { it.renew(days.toUShort()) }

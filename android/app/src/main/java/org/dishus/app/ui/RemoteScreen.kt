@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
@@ -32,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -142,6 +145,15 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
                             if (ui.audioOn) "Turn PC sound off" else "Turn PC sound on",
                             tint = if (ui.audioOn) P.label else P.secondary, modifier = Modifier.size(20.dp),
                         )
+                    }
+                }
+                if (ui.connected && ui.monitors.size > 1) {
+                    // "1/2": which monitor; a tap goes to the next one.
+                    IconButton(
+                        onClick = { controller.nextMonitor() },
+                        modifier = Modifier.semantics { contentDescription = "Next monitor" },
+                    ) {
+                        Text("${ui.monitor + 1}/${ui.monitors.size}", color = P.label, style = MaterialTheme.typography.labelMedium)
                     }
                 }
                 IconButton(onClick = { sheet = true }) {
@@ -284,7 +296,7 @@ private fun QuickSettings(
     onScreenshot: () -> Unit, onRecord: () -> Unit,
 ) {
     val ui by c.ui.collectAsState()
-    var s by remember { mutableStateOf(app.prefs.stream) }
+    var s by remember { mutableStateOf(c.stream()) }
     var appSettings by remember { mutableStateOf(false) }
     fun apply(n: StreamSettings) { s = n; c.applyStream(n) }
 
@@ -316,9 +328,20 @@ private fun QuickSettings(
                     listOf("Phone" to org.dishus.app.data.Prefs.PHONE_HEIGHT, "Native" to 0, "1080p" to 1080, "720p" to 720),
                     s.maxHeight.toInt(),
                 ) { apply(s.copy(maxHeight = it.toUShort())) }
-                if (ui.monitors.size > 1) {
-                    RowDivider()
-                    SegmentedRow("Monitor", ui.monitors.map { it.name to it.index.toInt() }, s.monitor.toInt()) { apply(s.copy(monitor = it.toUByte())) }
+            }
+            if (ui.monitors.size > 1) {
+                Section("Monitor") {
+                    ui.monitors.forEachIndexed { i, m ->
+                        if (i > 0) RowDivider()
+                        ListRow(
+                            m.name, subtitle = "${m.width}×${m.height}", onClick = { apply(s.copy(monitor = m.index)) },
+                            trailing = {
+                                if (m.index.toInt() == ui.monitor) {
+                                    Icon(Icons.Filled.Check, "Watching", tint = P.label, modifier = Modifier.padding(end = 12.dp))
+                                }
+                            },
+                        )
+                    }
                 }
             }
             if (ui.audioSupported) {
