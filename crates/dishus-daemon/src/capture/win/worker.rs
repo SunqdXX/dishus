@@ -166,7 +166,10 @@ async fn session(opts: WorkerOptions, out: Out) -> Result<()> {
             return Ok(());
         }
     };
-    if !out.send(&WorkerEvent::Monitors(mons)) {
+    if !out.send(&WorkerEvent::Monitors {
+        list: mons,
+        geometry: Default::default(),
+    }) {
         return Ok(());
     }
     let mut stdin = tokio::io::stdin();

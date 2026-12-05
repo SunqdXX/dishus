@@ -17,6 +17,7 @@ pub mod files_out;
 pub mod gate;
 pub mod identity;
 pub mod ipc;
+pub mod layout;
 pub mod lognoise;
 pub mod net;
 pub mod notify;

@@ -172,9 +172,9 @@ impl CaptureProvider for WorkerProvider {
             let first: WorkerEvent = read_frame(&mut stdout, MAX_WORKER_FRAME)
                 .await
                 .map_err(|e| anyhow!("capture worker: {e}"))?;
-            let monitors = match first {
-                WorkerEvent::Monitors(m) if !m.is_empty() => m,
-                WorkerEvent::Monitors(_) => bail!("capture worker found no monitors"),
+            let (monitors, geometry) = match first {
+                WorkerEvent::Monitors { list, geometry } if !list.is_empty() => (list, geometry),
+                WorkerEvent::Monitors { .. } => bail!("capture worker found no monitors"),
                 WorkerEvent::Failed(s) => bail!("{s}"),
                 other => bail!("unexpected worker event {other:?}"),
             };
@@ -211,6 +211,7 @@ impl CaptureProvider for WorkerProvider {
                 cmd_tx,
                 events: Arc::new(Mutex::new(ev_rx)),
                 monitors,
+                geometry,
                 tasks: vec![reader, writer],
             }) as Box<dyn CaptureSession>)
         })
@@ -315,6 +316,7 @@ struct WorkerSession {
     cmd_tx: mpsc::Sender<WorkerCmd>,
     events: Arc<Mutex<mpsc::Receiver<WorkerEvent>>>,
     monitors: Vec<MonitorInfo>,
+    geometry: crate::layout::Geometry,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -356,6 +358,10 @@ impl Drop for StreamGuard {
 impl CaptureSession for WorkerSession {
     fn monitors(&self) -> Vec<MonitorInfo> {
         self.monitors.clone()
+    }
+
+    fn geometry(&self) -> crate::layout::Geometry {
+        self.geometry.clone()
     }
 
     fn start_stream(&mut self, cfg: StreamConfig) -> BoxFut<'_, Result<EncodedStream>> {

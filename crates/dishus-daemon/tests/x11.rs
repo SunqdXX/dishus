@@ -158,7 +158,7 @@ async fn x11_screen_streams_with_the_session_cookie() {
     let x = Xvfb::start(dir.path());
     let mut w = worker(dir.path(), &x.display, &x.auth);
     let mut out = w.stdout.take().unwrap();
-    assert!(matches!(next(&mut out).await, WorkerEvent::Monitors(m) if m.len() == 1));
+    assert!(matches!(next(&mut out).await, WorkerEvent::Monitors { list, .. } if list.len() == 1));
     start(&mut w).await;
     // Started and the first frames, in either order.
     let (mut started, mut key) = (None, false);
@@ -220,7 +220,7 @@ async fn wrong_cookie_names_the_failing_element() {
     std::fs::write(&empty, b"").unwrap();
     let mut w = worker(dir.path(), &x.display, &empty);
     let mut out = w.stdout.take().unwrap();
-    assert!(matches!(next(&mut out).await, WorkerEvent::Monitors(_)));
+    assert!(matches!(next(&mut out).await, WorkerEvent::Monitors { .. }));
     start(&mut w).await;
     match next(&mut out).await {
         WorkerEvent::Failed(e) => {

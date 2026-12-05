@@ -318,6 +318,10 @@ pub struct AudioStream {
 /// An open capture permission (e.g. a portal ScreenCast session) covering one or more monitors.
 pub trait CaptureSession: Send {
     fn monitors(&self) -> Vec<MonitorInfo>;
+    /// Monitor positions and count, when the backend knows them.
+    fn geometry(&self) -> crate::layout::Geometry {
+        crate::layout::Geometry::default()
+    }
     /// Start (or restart) encoding one monitor. Any previous stream must be dropped first.
     fn start_stream(&mut self, cfg: StreamConfig) -> BoxFut<'_, anyhow::Result<EncodedStream>>;
 }

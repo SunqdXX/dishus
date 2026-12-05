@@ -25,7 +25,10 @@ pub enum WorkerCmd {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkerEvent {
-    Monitors(Vec<MonitorInfo>),
+    Monitors {
+        list: Vec<MonitorInfo>,
+        geometry: crate::layout::Geometry,
+    },
     Started {
         width: u32,
         height: u32,
@@ -43,10 +46,7 @@ pub enum WorkerEvent {
     /// Audio worker (`--capture-worker audio`): capture runs, packets follow.
     AudioStarted,
     /// One Opus packet, 20 ms.
-    Audio {
-        pts_us: u64,
-        data: Vec<u8>,
-    },
+    Audio { pts_us: u64, data: Vec<u8> },
 }
 
 impl Validate for WorkerCmd {
@@ -58,7 +58,7 @@ impl Validate for WorkerCmd {
 impl Validate for WorkerEvent {
     fn validate(&self) -> Result<(), &'static str> {
         match self {
-            WorkerEvent::Monitors(m) if m.len() > dishus_proto::MAX_MONITORS => {
+            WorkerEvent::Monitors { list: m, .. } if m.len() > dishus_proto::MAX_MONITORS => {
                 Err("too many monitors")
             }
             WorkerEvent::Frame { data, .. } if data.is_empty() => Err("empty frame"),

@@ -188,7 +188,12 @@ async fn session(opts: WorkerOptions, out: Out, encoders: Vec<pipeline::Encoder>
             return Ok(());
         }
     };
-    if !out.send(&WorkerEvent::Monitors(capture.monitors())) {
+    // Positions and the monitor count come in the next step (multi-monitor work in progress).
+    let ev = WorkerEvent::Monitors {
+        list: capture.monitors(),
+        geometry: Default::default(),
+    };
+    if !out.send(&ev) {
         return Ok(());
     }
     let mut stdin = tokio::io::stdin();
