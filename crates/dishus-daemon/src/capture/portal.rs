@@ -121,6 +121,49 @@ fn token_file_for(base: &std::path::Path, desktop: Option<&str>) -> std::path::P
     }
 }
 
+/// Hyprland's monitors as `(x, y, w, h)` in layout (logical) pixels, from `hyprctl monitors -j`.
+/// Its portal reports every monitor at 0,0, so positions come from here.
+fn hyprland_layout() -> Vec<(i32, i32, u32, u32)> {
+    let Ok(out) = std::process::Command::new("hyprctl")
+        .args(["monitors", "-j"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    parse_hyprland(&out.stdout).unwrap_or_default()
+}
+
+fn parse_hyprland(json: &[u8]) -> Option<Vec<(i32, i32, u32, u32)>> {
+    let v: serde_json::Value = serde_json::from_slice(json).ok()?;
+    v.as_array()?
+        .iter()
+        .map(|m| {
+            let n = |k: &str| m.get(k).and_then(serde_json::Value::as_f64);
+            let (w, h, scale) = (n("width")?, n("height")?, n("scale").unwrap_or(1.0));
+            // Odd transforms are rotations by 90 or 270 degrees.
+            let (w, h) = if n("transform").unwrap_or(0.0) as i64 % 2 == 1 {
+                (h, w)
+            } else {
+                (w, h)
+            };
+            let scale = if scale > 0.0 { scale } else { 1.0 };
+            Some((
+                n("x")? as i32,
+                n("y")? as i32,
+                (w / scale).round() as u32,
+                (h / scale).round() as u32,
+            ))
+        })
+        .collect()
+}
+
+/// The position of the one monitor of `layout` with this size; `None` if none or several.
+fn place(layout: &[(i32, i32, u32, u32)], w: u32, h: u32) -> Option<(i32, i32)> {
+    let mut hits = layout.iter().filter(|m| m.2 == w && m.3 == h);
+    let m = hits.next()?;
+    hits.next().is_none().then_some((m.0, m.1))
+}
+
 /// Token of the `n`th request (n >= 2) on portals that share one monitor per request.
 fn extra_token_file(base: &std::path::Path, n: usize) -> std::path::PathBuf {
     let mut name = base.file_name().unwrap_or_default().to_os_string();
@@ -215,7 +258,16 @@ pub async fn open(opts: &WorkerOptions, interactive: bool) -> Result<PortalSessi
         streams: Vec::new(),
     };
     // Only for unattended (phone-initiated) opens; `dishus setup-capture` shows the real picker.
-    let first = request(&proxy, cursor, token.as_deref(), &token_file, !interactive).await?;
+    let hypr = (desktop.as_deref() == Some("Hyprland")).then(hyprland_layout);
+    let fix = |mut g: Granted| {
+        if let Some(layout) = &hypr {
+            for f in &mut g.streams {
+                f.pos = place(layout, f.w, f.h);
+            }
+        }
+        g
+    };
+    let first = fix(request(&proxy, cursor, token.as_deref(), &token_file, !interactive).await?);
     all.token_stored = first.stored;
     all.add(first);
     if all.streams.is_empty() {
@@ -237,7 +289,10 @@ pub async fn open(opts: &WorkerOptions, interactive: bool) -> Result<PortalSessi
         // dropped) instead of leaving a dialog on a PC nobody is at.
         match request(&proxy, cursor, saved.as_deref(), &file, !interactive).await {
             Ok(g) => {
-                if !all.add(g) {
+                let stored = g.stored;
+                if all.add(fix(g)) {
+                    all.token_stored &= stored;
+                } else {
                     tracing::info!("portal: request {n} shares no new monitor; token dropped");
                     let _ = std::fs::remove_file(&file);
                 }
@@ -488,6 +543,28 @@ mod tests {
         let m = s.monitors();
         assert_eq!((m[0].width, m[1].width), (1920, 1280));
         assert!(s.geometry().rects.is_empty());
+    }
+
+    /// `hyprctl monitors -j` on the owner's desk (trimmed): a 2560x1440 and a 1920x1080 turned
+    /// upright on its right. The portal said 0,0 for both.
+    #[test]
+    fn hyprland_positions_come_from_hyprctl() {
+        let json = br#"[
+            {"name":"HDMI-A-1","width":1920,"height":1080,"x":2560,"y":0,"scale":1.0,"transform":3},
+            {"name":"DP-3","width":2560,"height":1440,"x":0,"y":0,"scale":1.0,"transform":0}
+        ]"#;
+        let l = parse_hyprland(json).unwrap();
+        assert_eq!(l, [(2560, 0, 1080, 1920), (0, 0, 2560, 1440)]);
+        assert_eq!(place(&l, 1080, 1920), Some((2560, 0)));
+        assert_eq!(place(&l, 2560, 1440), Some((0, 0)));
+        assert_eq!(place(&l, 1920, 1080), None);
+        // a 4K at scale 1.5 is 2560x1440 in the layout
+        let scaled = br#"[{"width":3840,"height":2160,"x":-2560,"y":0,"scale":1.5,"transform":0}]"#;
+        assert_eq!(parse_hyprland(scaled).unwrap(), [(-2560, 0, 2560, 1440)]);
+        // two identical monitors can't be told apart by size: no position
+        let twins = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)];
+        assert_eq!(place(&twins, 1920, 1080), None);
+        assert!(parse_hyprland(b"not json").is_none());
     }
 
     #[test]

@@ -297,7 +297,7 @@ async fn send_files(files: &[PathBuf]) -> Result<()> {
 #[cfg(not(windows))]
 const SETUP_TEXT: [&str; 2] = [
     "Step 1/2: screen-capture permission. A dialog should appear on this PC:\n          select ALL monitors and allow it to be remembered.",
-    "A screen-share dialog should appear on this PC. Select ALL monitors and allow it to be remembered.",
+    "A screen-share dialog should appear on this PC. Select ALL monitors and allow it to be remembered (Hyprland asks once per monitor: pick a different one each time, with \"Allow a restore token\" ticked).",
 ];
 /// Windows asks no permission for screen capture; the step only checks that it works.
 #[cfg(windows)]

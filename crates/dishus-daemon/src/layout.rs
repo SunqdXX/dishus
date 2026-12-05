@@ -62,6 +62,18 @@ impl Geometry {
         if self.rects.len() != shared || self.connected != u32::try_from(shared).ok() {
             return None;
         }
+        // Overlapping monitors mean the positions are wrong (or mirrored): don't trust them.
+        let overlap = |a: &Rect, b: &Rect| {
+            i64::from(a.x) < b.right()
+                && i64::from(b.x) < a.right()
+                && i64::from(a.y) < b.bottom()
+                && i64::from(b.y) < a.bottom()
+        };
+        for (i, a) in self.rects.iter().enumerate() {
+            if self.rects[i + 1..].iter().any(|b| overlap(a, b)) {
+                return None;
+            }
+        }
         Pointer::new(&self.rects, idx)
     }
 
@@ -275,6 +287,12 @@ mod tests {
         assert!(unknown.pointer(2, 0).is_none());
         assert_eq!(unknown.missing(2), None);
         assert!(Geometry::default().pointer(1, 0).is_none());
+        // what Hyprland's portal reports: both monitors at 0,0
+        let stacked = Geometry {
+            rects: vec![r(0, 0, 2560, 1440), r(0, 0, 1080, 1920)],
+            connected: Some(2),
+        };
+        assert!(stacked.pointer(2, 0).is_none());
     }
 
     #[test]

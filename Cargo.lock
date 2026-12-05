@@ -836,6 +836,7 @@ dependencies = [
  "rustix",
  "rustls",
  "serde",
+ "serde_json",
  "subtle",
  "tempfile",
  "tokio",
