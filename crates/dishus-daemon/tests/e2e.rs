@@ -1104,7 +1104,9 @@ fn tree(dir: &std::path::Path) -> Vec<String> {
         let Ok(rd) = std::fs::read_dir(d) else { return };
         for e in rd {
             let p = e.unwrap().path();
-            out.push(p.strip_prefix(base).unwrap().to_string_lossy().into_owned());
+            // `/` on every OS, so the checks below serve Windows too.
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+            out.push(rel.replace('\\', "/"));
             if p.is_dir() {
                 walk(base, &p, out);
             }
