@@ -19,6 +19,11 @@ pub trait InputSink: Send {
     fn key(&mut self, code: u16, down: bool) -> std::io::Result<()>;
     fn button(&mut self, button: MouseButton, down: bool) -> std::io::Result<()>;
     fn motion(&mut self, dx: i32, dy: i32) -> std::io::Result<()>;
+    /// Pointer to an absolute position, 0..=65535 across all monitors (see `layout`).
+    /// `Unsupported` makes the caller fall back to relative motion.
+    fn motion_abs(&mut self, _x: u16, _y: u16) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// High-resolution units: 120 per notch. Positive dy scrolls down.
     fn scroll(&mut self, dx: i32, dy: i32) -> std::io::Result<()>;
     /// Whether events actually reach the system. A sink that is still waiting for its device
@@ -128,6 +133,9 @@ impl InputSink for RetryingInput {
     fn motion(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
         self.with(|s| s.motion(dx, dy))
     }
+    fn motion_abs(&mut self, x: u16, y: u16) -> std::io::Result<()> {
+        self.with(|s| s.motion_abs(x, y))
+    }
     fn scroll(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
         self.with(|s| s.scroll(dx, dy))
     }
@@ -151,6 +159,8 @@ pub struct TrackedInput {
     buttons: Vec<MouseButton>,
     /// Lock keys toggled an odd number of times this session.
     toggled: BTreeSet<u16>,
+    /// Set while a stream of a multi-monitor PC runs: moves stay on the watched monitor.
+    pointer: Option<crate::layout::Pointer>,
 }
 
 /// KEY_CAPSLOCK, KEY_NUMLOCK, KEY_SCROLLLOCK.
@@ -167,6 +177,31 @@ impl TrackedInput {
             keys: BTreeSet::new(),
             buttons: Vec::new(),
             toggled: BTreeSet::new(),
+            pointer: None,
+        }
+    }
+
+    /// Absolute pointing on one monitor (`None`: relative motion). With `warp` the pointer
+    /// jumps to the middle of that monitor right away.
+    pub fn set_pointer(&mut self, p: Option<crate::layout::Pointer>, warp: bool) {
+        self.pointer = p;
+        if warp
+            && let Some((x, y)) = self.pointer.as_ref().map(crate::layout::Pointer::abs)
+            && let Err(e) = self.abs_or_relative(x, y)
+            && e.kind() != std::io::ErrorKind::Unsupported
+        {
+            tracing::warn!("input: moving the pointer to the monitor failed: {e}");
+        }
+    }
+
+    fn abs_or_relative(&mut self, x: u16, y: u16) -> std::io::Result<()> {
+        match self.sink.motion_abs(x, y) {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                tracing::info!("input: no absolute pointer here; moves stay relative");
+                self.pointer = None;
+                Err(e)
+            }
+            r => r,
         }
     }
 
@@ -212,7 +247,17 @@ impl TrackedInput {
     }
 
     pub fn motion(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
+        if let Some((x, y)) = self.pointer.as_mut().map(|p| p.step(dx, dy)) {
+            match self.abs_or_relative(x, y) {
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {}
+                r => return r,
+            }
+        }
         self.sink.motion(dx, dy)
+    }
+
+    pub fn motion_abs(&mut self, x: u16, y: u16) -> std::io::Result<()> {
+        self.sink.motion_abs(x, y)
     }
 
     pub fn scroll(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
@@ -402,6 +447,9 @@ impl InputSink for RecordInput {
     fn motion(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
         self.line(format_args!("move {dx} {dy}"))
     }
+    fn motion_abs(&mut self, x: u16, y: u16) -> std::io::Result<()> {
+        self.line(format_args!("moveto {x} {y}"))
+    }
     fn scroll(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
         self.line(format_args!("scroll {dx} {dy}"))
     }
@@ -429,12 +477,87 @@ mod tests {
                 .push(format!("{b:?}{}", if d { "+" } else { "-" }));
             Ok(())
         }
-        fn motion(&mut self, _: i32, _: i32) -> std::io::Result<()> {
+        fn motion(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
+            self.0.lock().unwrap().push(format!("rel {dx} {dy}"));
             Ok(())
         }
         fn scroll(&mut self, _: i32, _: i32) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// Rec with an absolute pointer.
+    #[derive(Clone, Default)]
+    struct AbsRec(Rec);
+    impl InputSink for AbsRec {
+        fn key(&mut self, c: u16, d: bool) -> std::io::Result<()> {
+            self.0.key(c, d)
+        }
+        fn button(&mut self, b: MouseButton, d: bool) -> std::io::Result<()> {
+            self.0.button(b, d)
+        }
+        fn motion(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
+            self.0.motion(dx, dy)
+        }
+        fn motion_abs(&mut self, x: u16, y: u16) -> std::io::Result<()> {
+            self.0.0.lock().unwrap().push(format!("abs {x} {y}"));
+            Ok(())
+        }
+        fn scroll(&mut self, _: i32, _: i32) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn two_monitors(idx: usize) -> Option<crate::layout::Pointer> {
+        use crate::layout::{Geometry, Rect};
+        let g = Geometry {
+            rects: vec![
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 2560,
+                    h: 1440,
+                },
+                Rect {
+                    x: 2560,
+                    y: 0,
+                    w: 1080,
+                    h: 1920,
+                },
+            ],
+            connected: Some(2),
+        };
+        g.pointer(2, idx)
+    }
+
+    #[test]
+    fn moves_go_absolute_on_a_multi_monitor_pc_and_relative_otherwise() {
+        let rec = AbsRec::default();
+        let log = rec.0.0.clone();
+        let mut t = TrackedInput::new(Box::new(rec));
+        t.motion(5, 5).unwrap();
+        // switch to the right monitor: the pointer jumps to its middle (3100, 960)
+        t.set_pointer(two_monitors(1), true);
+        t.motion(-100_000, 0).unwrap(); // can't leave it to the left
+        // a restart for size keeps the pointer where it is
+        t.set_pointer(two_monitors(1), false);
+        t.set_pointer(None, false);
+        t.motion(1, 2).unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["rel 5 5", "abs 55822 32785", "abs 46100 32785", "rel 1 2"]
+        );
+    }
+
+    #[test]
+    fn without_an_absolute_pointer_moves_stay_relative() {
+        let rec = Rec::default();
+        let log = rec.0.clone();
+        let mut t = TrackedInput::new(Box::new(rec));
+        t.set_pointer(two_monitors(0), true);
+        t.motion(3, 4).unwrap();
+        t.motion(5, 6).unwrap();
+        assert_eq!(*log.lock().unwrap(), ["rel 3 4", "rel 5 6"]);
     }
 
     #[test]

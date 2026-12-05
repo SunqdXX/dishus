@@ -5,8 +5,8 @@
 //! with keys and relative axes is sometimes treated as a mouse only).
 
 use evdev::{
-    AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode, RelativeAxisCode,
-    uinput::VirtualDevice,
+    AbsInfo, AbsoluteAxisCode, AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode,
+    RelativeAxisCode, UinputAbsSetup, uinput::VirtualDevice,
 };
 
 use dishus_proto::{MouseButton, keys::is_allowed_keycode};
@@ -16,6 +16,9 @@ use crate::backend::InputSink;
 pub struct UinputSink {
     kbd: VirtualDevice,
     mouse: VirtualDevice,
+    /// Absolute pointer for multi-monitor PCs, created on first use (the kind of device a VM's
+    /// tablet is; compositors map its range across all monitors).
+    abs: Option<VirtualDevice>,
     /// Remainders for converting hi-res scroll to classic wheel clicks.
     wheel_acc: (i32, i32),
 }
@@ -54,9 +57,27 @@ impl UinputSink {
         Ok(Self {
             kbd,
             mouse,
+            abs: None,
             wheel_acc: (0, 0),
         })
     }
+}
+
+fn abs_pointer() -> std::io::Result<VirtualDevice> {
+    let max = i32::from(crate::layout::ABS_MAX);
+    let axis = |code| UinputAbsSetup::new(code, AbsInfo::new(0, 0, max, 0, 0, 0));
+    // Buttons make udev class it as a mouse (an absolute one); clicks still go through `mouse`.
+    let mut buttons = AttributeSet::<KeyCode>::new();
+    buttons.insert(KeyCode::BTN_LEFT);
+    buttons.insert(KeyCode::BTN_RIGHT);
+    buttons.insert(KeyCode::BTN_MIDDLE);
+    VirtualDevice::builder()?
+        .name("DiShus Virtual Absolute Pointer")
+        .input_id(InputId::new(BusType::BUS_VIRTUAL, 0x1d5b, 0x0003, 1))
+        .with_keys(&buttons)?
+        .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_X))?
+        .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_Y))?
+        .build()
 }
 
 fn ev(t: EventType, code: u16, value: i32) -> InputEvent {
@@ -95,6 +116,17 @@ impl InputSink for UinputSink {
         } else {
             self.mouse.emit(&evs)
         }
+    }
+
+    fn motion_abs(&mut self, x: u16, y: u16) -> std::io::Result<()> {
+        if self.abs.is_none() {
+            self.abs = Some(abs_pointer()?);
+        }
+        let dev = self.abs.as_mut().expect("just created");
+        dev.emit(&[
+            ev(EventType::ABSOLUTE, AbsoluteAxisCode::ABS_X.0, i32::from(x)),
+            ev(EventType::ABSOLUTE, AbsoluteAxisCode::ABS_Y.0, i32::from(y)),
+        ])
     }
 
     fn scroll(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {

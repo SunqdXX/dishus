@@ -20,6 +20,9 @@ pub struct Output {
     pub output: IDXGIOutput1,
     /// e.g. "DISPLAY1"
     pub name: String,
+    /// Top-left corner on the virtual desktop.
+    pub x: i32,
+    pub y: i32,
     pub width: u32,
     pub height: u32,
     pub primary: bool,
@@ -93,6 +96,8 @@ pub fn outputs() -> Result<Vec<Output>> {
                     output: o.cast()?,
                     adapter: a.adapter.clone(),
                     name: wstr(&d.DeviceName).trim_start_matches(r"\\.\").to_string(),
+                    x: r.left,
+                    y: r.top,
                     width: (r.right - r.left).max(0) as u32,
                     height: (r.bottom - r.top).max(0) as u32,
                     primary: r.left == 0 && r.top == 0,

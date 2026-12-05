@@ -15,10 +15,10 @@ use std::{collections::BTreeSet, io};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_HANGUL, VK_HANJA, VK_NUMLOCK,
-    VK_PAUSE,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    VIRTUAL_KEY, VK_HANGUL, VK_HANJA, VK_NUMLOCK, VK_PAUSE,
 };
 
 use dishus_proto::{MouseButton, keys::is_allowed_keycode};
@@ -330,6 +330,12 @@ impl InputSink for SendInputSink {
             return Ok(());
         }
         self.send(&[mouse_input(dx, dy, 0, MOUSEEVENTF_MOVE)])
+    }
+
+    fn motion_abs(&mut self, x: u16, y: u16) -> io::Result<()> {
+        // 0..=65535 across the virtual desktop (all monitors), as `layout` computes it.
+        let f = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        self.send(&[mouse_input(i32::from(x), i32::from(y), 0, f)])
     }
 
     fn scroll(&mut self, dx: i32, dy: i32) -> io::Result<()> {

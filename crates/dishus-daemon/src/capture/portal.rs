@@ -29,6 +29,8 @@ impl From<ashpd::Error> for PortalError {
 struct PwStream {
     node: u32,
     info: MonitorInfo,
+    /// Position and size on the desktop, when the portal says.
+    rect: Option<crate::layout::Rect>,
 }
 
 pub struct PortalSession {
@@ -235,18 +237,19 @@ pub async fn open(opts: &WorkerOptions, interactive: bool) -> Result<PortalSessi
             .size()
             .map(|(w, h)| (w.max(0) as u32, h.max(0) as u32))
             .unwrap_or((0, 0));
-        let pos = s
+        let rect = s
             .position()
-            .map(|(x, y)| format!(" @{x},{y}"))
-            .unwrap_or_default();
+            .map(|(x, y)| crate::layout::Rect { x, y, w, h });
+        tracing::info!("portal: monitor {} is {w}x{h} at {:?}", i + 1, s.position());
         streams.push(PwStream {
             node: s.pipe_wire_node_id(),
             info: MonitorInfo {
                 index: i as u8,
-                name: format!("Monitor {} {w}x{h}{pos}", i + 1),
+                name: format!("Monitor {}", i + 1),
                 width: w,
                 height: h,
             },
+            rect,
         });
     }
     if streams.is_empty() {
@@ -269,6 +272,19 @@ pub async fn open(opts: &WorkerOptions, interactive: bool) -> Result<PortalSessi
 impl PortalSession {
     pub fn monitors(&self) -> Vec<MonitorInfo> {
         self.streams.iter().map(|s| s.info.clone()).collect()
+    }
+
+    /// Positions (only if the portal gave all of them) and the number of connected monitors.
+    pub fn geometry(&self) -> crate::layout::Geometry {
+        crate::layout::Geometry {
+            rects: self
+                .streams
+                .iter()
+                .map(|s| s.rect)
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default(),
+            connected: crate::layout::drm_connected(std::path::Path::new("/sys/class/drm")),
+        }
     }
 
     /// PipeWire source for monitor `idx`, plus its height (for "don't upscale").

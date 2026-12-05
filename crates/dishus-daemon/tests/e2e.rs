@@ -18,6 +18,7 @@ use dishus_daemon::{
     },
     config::{Config, FilesConfig},
     devices::DeviceStore,
+    layout::{Geometry, Rect},
     net::{NetOptions, spawn_router},
     notify::Notifier,
     paths::Paths,
@@ -60,6 +61,10 @@ impl InputSink for RecInput {
         self.0.lock().unwrap().push(format!("move {dx} {dy}"));
         Ok(())
     }
+    fn motion_abs(&mut self, x: u16, y: u16) -> std::io::Result<()> {
+        self.0.lock().unwrap().push(format!("moveto {x} {y}"));
+        Ok(())
+    }
     fn scroll(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
         self.0.lock().unwrap().push(format!("scroll {dx} {dy}"));
         Ok(())
@@ -81,15 +86,23 @@ impl StreamControl for FakeCtl {
 /// forced (models the lost-keyframe-request freeze).
 struct FakeCaptureSession {
     stall_after: Option<u64>,
+    /// Empty: one monitor, positions unknown (like X11).
+    geometry: Geometry,
 }
 impl CaptureSession for FakeCaptureSession {
     fn monitors(&self) -> Vec<MonitorInfo> {
-        vec![MonitorInfo {
-            index: 0,
-            name: "FAKE-1".into(),
-            width: 640,
-            height: 360,
-        }]
+        let n = self.geometry.rects.len().max(1);
+        (0..n)
+            .map(|i| MonitorInfo {
+                index: i as u8,
+                name: format!("FAKE-{}", i + 1),
+                width: 640,
+                height: 360,
+            })
+            .collect()
+    }
+    fn geometry(&self) -> Geometry {
+        self.geometry.clone()
     }
     fn start_stream(&mut self, _cfg: StreamConfig) -> BoxFut<'_, anyhow::Result<EncodedStream>> {
         let stall = self.stall_after;
@@ -156,13 +169,17 @@ struct FakeCapture {
     stall_after: Option<u64>,
     slow_first_audio: bool,
     audio_opens: Arc<AtomicU32>,
+    geometry: Geometry,
 }
 impl CaptureProvider for FakeCapture {
     fn open(&self) -> BoxFuture<anyhow::Result<Box<dyn CaptureSession>>> {
-        let (d, stall_after) = (self.open_delay, self.stall_after);
+        let (d, stall_after, geometry) = (self.open_delay, self.stall_after, self.geometry.clone());
         Box::pin(async move {
             tokio::time::sleep(d).await;
-            Ok(Box::new(FakeCaptureSession { stall_after }) as Box<dyn CaptureSession>)
+            Ok(Box::new(FakeCaptureSession {
+                stall_after,
+                geometry,
+            }) as Box<dyn CaptureSession>)
         })
     }
     fn setup_interactive(&self) -> BoxFuture<anyhow::Result<String>> {
@@ -261,6 +278,24 @@ impl Pc {
         slow_first_audio: bool,
         files: FilesConfig,
     ) -> Self {
+        Self::start_geometry(
+            capture_open,
+            stall_after,
+            slow_first_audio,
+            files,
+            Geometry::default(),
+        )
+        .await
+    }
+
+    /// A PC whose capture reports these monitors.
+    async fn start_geometry(
+        capture_open: Duration,
+        stall_after: Option<u64>,
+        slow_first_audio: bool,
+        files: FilesConfig,
+        geometry: Geometry,
+    ) -> Self {
         let audio_opens = Arc::new(AtomicU32::new(0));
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::under(dir.path());
@@ -281,6 +316,7 @@ impl Pc {
                 stall_after,
                 slow_first_audio,
                 audio_opens: audio_opens.clone(),
+                geometry,
             }),
             Notifier::disabled(),
         ));
@@ -1735,4 +1771,112 @@ async fn dishus_send_without_a_phone_or_a_file() {
         IpcResponse::Error(e) => assert!(e.ends_with("is not a file"), "{e}"),
         r => panic!("{r:?}"),
     }
+}
+
+/// The owner's desk: 2560x1440, and a rotated 1080x1920 monitor on its right.
+fn desk(connected: u32, shared: usize) -> Geometry {
+    let rects = [
+        Rect {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1440,
+        },
+        Rect {
+            x: 2560,
+            y: 0,
+            w: 1080,
+            h: 1920,
+        },
+    ];
+    Geometry {
+        rects: rects[..shared].to_vec(),
+        connected: Some(connected),
+    }
+}
+
+/// Last absolute position the PC's pointer was sent to.
+fn last_moveto(input: &RecInput) -> Option<(u32, u32)> {
+    input.log().iter().rev().find_map(|l| {
+        let mut it = l.strip_prefix("moveto ")?.split(' ');
+        Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_monitors_moves_the_pointer_without_reconnecting() {
+    let pc = Pc::start_geometry(
+        Duration::ZERO,
+        None,
+        false,
+        FilesConfig::default(),
+        desk(2, 2),
+    )
+    .await;
+    let ph = phone().await;
+    let paired = ph.pair(&pc.pairing_link(), "Pixel").await.unwrap();
+    let s = connect(&ph, &pc.as_paired()).await.unwrap();
+    // monitor 0 (the default): the pointer starts in its middle, 1280 of 3640 wide
+    wait_for(|| last_moveto(&pc.input).is_some()).await;
+    let (x, _) = last_moveto(&pc.input).unwrap();
+    assert!((23_000..23_100).contains(&x), "{x}");
+    // pushing right stops at monitor 0's right edge (2559 of 3640)
+    for _ in 0..8 {
+        s.send(ClientMsg::MouseMove { dx: 4000, dy: 0 }).unwrap();
+    }
+    wait_for(|| last_moveto(&pc.input).is_some_and(|(x, _)| x > 40_000)).await;
+    assert!(last_moveto(&pc.input).unwrap().0 < 46_091);
+    // switch to monitor 1 on the same connection: the pointer jumps there and stays there
+    s.send(ClientMsg::SetStream(StreamParams {
+        monitor: 1,
+        ..StreamParams::default()
+    }))
+    .unwrap();
+    wait_for(|| last_moveto(&pc.input).is_some_and(|(x, _)| x > 50_000)).await;
+    for _ in 0..8 {
+        s.send(ClientMsg::MouseMove { dx: -4000, dy: 0 }).unwrap();
+    }
+    wait_for(|| last_moveto(&pc.input).is_some_and(|(x, _)| x < 50_000)).await;
+    assert!(last_moveto(&pc.input).unwrap().0 >= 46_091);
+    // the stream goes on with a keyframe after the switch
+    let mut key = false;
+    for _ in 0..20 {
+        let v = timeout(Duration::from_secs(5), s.next_video())
+            .await
+            .unwrap()
+            .unwrap();
+        key |= v.header.is_keyframe();
+    }
+    assert!(key);
+    assert!(!pc.input.log().iter().any(|l| l.starts_with("move ")));
+    assert_eq!(paired.name, "test-pc");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_of_two_monitors_shared_tells_the_phone_and_stays_relative() {
+    let pc = Pc::start_geometry(
+        Duration::ZERO,
+        None,
+        false,
+        FilesConfig::default(),
+        desk(2, 1),
+    )
+    .await;
+    let ph = phone().await;
+    ph.pair(&pc.pairing_link(), "Pixel").await.unwrap();
+    let s = connect(&ph, &pc.as_paired()).await.unwrap();
+    let notice = loop {
+        match timeout(Duration::from_secs(5), s.next_control())
+            .await
+            .unwrap()
+        {
+            Some(ServerMsg::Notice { message, .. }) => break message,
+            Some(_) => continue,
+            None => panic!("closed"),
+        }
+    };
+    assert!(notice.contains("1 of its 2 monitors"), "{notice}");
+    s.send(ClientMsg::MouseMove { dx: 4, dy: 2 }).unwrap();
+    wait_for(|| pc.input.log().iter().any(|l| l == "move 4 2")).await;
+    assert!(last_moveto(&pc.input).is_none());
 }

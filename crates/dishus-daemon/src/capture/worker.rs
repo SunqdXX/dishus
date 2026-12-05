@@ -57,6 +57,14 @@ impl Capture {
             }],
         }
     }
+    fn geometry(&self) -> crate::layout::Geometry {
+        match self {
+            Capture::Portal(p) => p.geometry(),
+            // X11 captures the whole screen as one picture; Test is one fake monitor.
+            Capture::X11 | Capture::Test => Default::default(),
+        }
+    }
+
     fn source(&self, idx: u8) -> Result<(Source, Option<(u32, u32)>)> {
         match self {
             Capture::Portal(p) => p.source(idx),
@@ -188,10 +196,9 @@ async fn session(opts: WorkerOptions, out: Out, encoders: Vec<pipeline::Encoder>
             return Ok(());
         }
     };
-    // Positions and the monitor count come in the next step (multi-monitor work in progress).
     let ev = WorkerEvent::Monitors {
         list: capture.monitors(),
-        geometry: Default::default(),
+        geometry: capture.geometry(),
     };
     if !out.send(&ev) {
         return Ok(());

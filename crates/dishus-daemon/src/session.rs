@@ -257,12 +257,12 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
     let pressure = Arc::new(AtomicU8::new(Pressure::Clean as u8));
     let video = capture.map(|cap| {
         tokio::spawn(video_task(
+            state.clone(),
             conn.clone(),
             cap,
             params,
             vid_rx,
             out_tx.clone(),
-            state.config.video.max_bitrate_kbps,
             pressure.clone(),
         ))
     });
@@ -775,19 +775,34 @@ async fn audio_task(
     }
 }
 
+/// Back to relative motion when the stream ends, however it ends.
+struct PointerGuard(Arc<AppState>);
+
+impl Drop for PointerGuard {
+    fn drop(&mut self) {
+        if let Ok(mut i) = self.0.input.lock() {
+            i.set_pointer(None, false);
+        }
+    }
+}
+
 async fn video_task(
+    state: Arc<AppState>,
     conn: Connection,
     mut capture: Box<dyn CaptureSession>,
     mut params: StreamParams,
     mut cmds: mpsc::Receiver<VideoCmd>,
     out: mpsc::Sender<ServerMsg>,
-    ceiling_kbps: u32,
     pressure: Arc<AtomicU8>,
 ) {
     // The resolution ladder and the controller survive a restart the ladder itself asks for;
     // the phone asking for another stream starts both fresh.
     let mut ladder: Option<ResLadder> = None;
     let mut carry: Option<(Abr, FrameSender)> = None;
+    let ceiling_kbps = state.config.video.max_bitrate_kbps;
+    let _pointer = PointerGuard(state.clone());
+    let mut pointer_on: Option<u8> = None;
+    let mut told_missing = false;
     'restart: loop {
         let monitors = capture.monitors();
         if monitors.is_empty() {
@@ -837,6 +852,33 @@ async fn video_task(
                 }
             }
         };
+        let geometry = capture.geometry();
+        let pointer = geometry.pointer(monitors.len(), usize::from(params.monitor));
+        if pointer.is_some() && pointer_on != Some(params.monitor) {
+            tracing::info!("input: pointer kept on monitor {}", params.monitor);
+        }
+        // Jump to the monitor only when it changes, not when the stream restarts for size.
+        let warp = pointer.is_some() && pointer_on != Some(params.monitor);
+        pointer_on = pointer.is_some().then_some(params.monitor);
+        state
+            .input
+            .lock()
+            .expect("input lock")
+            .set_pointer(pointer, warp);
+        if let Some((shared, connected)) = geometry.missing(monitors.len())
+            && !told_missing
+        {
+            told_missing = true;
+            let _ = out
+                .send(ServerMsg::Notice {
+                    kind: NoticeKind::Info,
+                    message: format!(
+                        "This PC shares {shared} of its {connected} monitors. To share all of \
+                         them, run `dishus setup-capture` at the PC and pick each monitor."
+                    ),
+                })
+                .await;
+        }
         tracing::info!(
             "streaming monitor {} at {}x{} via {} ({} kbps, {} fps)",
             params.monitor,

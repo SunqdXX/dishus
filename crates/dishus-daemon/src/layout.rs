@@ -72,6 +72,27 @@ impl Geometry {
     }
 }
 
+/// Monitors the kernel sees as connected and switched on (`/sys/class/drm/card*-*`), on any
+/// desktop. `None` if the folder can't be read.
+pub fn drm_connected(root: &std::path::Path) -> Option<u32> {
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    let mut n = 0;
+    for e in std::fs::read_dir(root).ok()?.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("card") || !name.contains('-') {
+            continue;
+        }
+        let p = e.path();
+        if read(p.join("status")).trim() == "connected"
+            && read(p.join("enabled")).trim() == "enabled"
+        {
+            n += 1;
+        }
+    }
+    Some(n)
+}
+
 /// The phone's pointer on one monitor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pointer {
@@ -254,6 +275,27 @@ mod tests {
         assert!(unknown.pointer(2, 0).is_none());
         assert_eq!(unknown.missing(2), None);
         assert!(Geometry::default().pointer(1, 0).is_none());
+    }
+
+    #[test]
+    fn counts_connected_monitors_like_sysfs_shows_them() {
+        let t = tempfile::tempdir().unwrap();
+        for (name, status, enabled) in [
+            ("card1-DP-1", "disconnected", "disabled"),
+            ("card1-DP-3", "connected", "enabled"),
+            ("card1-HDMI-A-1", "connected\n", "enabled\n"),
+            ("card1-DP-2", "connected", "disabled"), // plugged in but switched off
+            ("card0-Writeback-1", "unknown", "disabled"),
+        ] {
+            let d = t.path().join(name);
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("status"), status).unwrap();
+            std::fs::write(d.join("enabled"), enabled).unwrap();
+        }
+        std::fs::create_dir(t.path().join("card1")).unwrap();
+        std::fs::write(t.path().join("version"), "x").unwrap();
+        assert_eq!(drm_connected(t.path()), Some(2));
+        assert_eq!(drm_connected(&t.path().join("missing")), None);
     }
 
     #[test]

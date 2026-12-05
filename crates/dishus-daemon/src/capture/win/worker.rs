@@ -37,16 +37,32 @@ impl Out {
     }
 }
 
-fn monitors(opts: &WorkerOptions) -> Result<Vec<MonitorInfo>> {
+fn monitors(opts: &WorkerOptions) -> Result<(Vec<MonitorInfo>, crate::layout::Geometry)> {
     if opts.test_source {
-        return Ok(vec![MonitorInfo {
+        let test = MonitorInfo {
             index: 0,
             name: "Test pattern".into(),
             width: 1920,
             height: 1080,
-        }]);
+        };
+        return Ok((vec![test], Default::default()));
     }
-    Ok(dxgi::outputs()?
+    let outs = dxgi::outputs()?;
+    // DXGI lists every monitor on the desktop, in virtual-desktop pixels.
+    let geometry = crate::layout::Geometry {
+        rects: outs
+            .iter()
+            .take(dishus_proto::MAX_MONITORS)
+            .map(|o| crate::layout::Rect {
+                x: o.x,
+                y: o.y,
+                w: o.width,
+                h: o.height,
+            })
+            .collect(),
+        connected: u32::try_from(outs.len()).ok(),
+    };
+    let list = outs
         .into_iter()
         .take(dishus_proto::MAX_MONITORS)
         .enumerate()
@@ -56,7 +72,8 @@ fn monitors(opts: &WorkerOptions) -> Result<Vec<MonitorInfo>> {
             width: o.width,
             height: o.height,
         })
-        .collect())
+        .collect();
+    Ok((list, geometry))
 }
 
 /// `encoders: qsv > software` for the primary monitor's GPU.
@@ -155,8 +172,8 @@ pub fn check_capture() -> Result<usize> {
 }
 
 async fn session(opts: WorkerOptions, out: Out) -> Result<()> {
-    let mons = match monitors(&opts).and_then(|m| mf::available().map(|_| m)) {
-        Ok(m) if !m.is_empty() => m,
+    let (mons, geometry) = match monitors(&opts).and_then(|m| mf::available().map(|_| m)) {
+        Ok(m) if !m.0.is_empty() => m,
         Ok(_) => {
             out.send(&WorkerEvent::Failed("no monitor found".into()));
             return Ok(());
@@ -168,7 +185,7 @@ async fn session(opts: WorkerOptions, out: Out) -> Result<()> {
     };
     if !out.send(&WorkerEvent::Monitors {
         list: mons,
-        geometry: Default::default(),
+        geometry,
     }) {
         return Ok(());
     }
