@@ -128,6 +128,7 @@ Pairings stay in `~/.config/dishus` / `%APPDATA%\dishus` until you delete them.
 | Android | Android 9 or newer. Tested on Samsung Galaxy phones with Android 16; older versions untested |
 | Graphics | NVIDIA, Intel, and no graphics card (CPU encoding) reported working |
 | Networks | home Wi-Fi, mobile data, and a switch between them (back in 1 to 3 s in our tests) |
+| Several monitors | tested by us on Hyprland with two monitors (one rotated): switching, and the pointer staying on the monitor you see. Should work the same on GNOME and KDE (one dialog, tick every monitor); not tried there yet. Windows: the pointer math checked in a VM with one monitor; two monitors not tried yet |
 
 Not tested: GNOME, AMD graphics, other phone brands, multi-monitor X11, X11 with LightDM or GDM.
 If you try one, please open an issue.

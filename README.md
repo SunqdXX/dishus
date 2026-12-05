@@ -27,6 +27,7 @@ port forwarding. Free and open source.
 - The PC's sound on the phone, off until you turn it on.
 - Files both ways (beta), saved into Downloads/DiShus on the other side.
 - Screenshots and recordings of the PC screen on the phone.
+- Several monitors: switch between them from the phone; the pointer stays on the one you see.
 - Update notifications. DiShus makes no other requests and has no telemetry: once a day it reads
   GitHub's release list, sending only its version. You can turn that off.
 
