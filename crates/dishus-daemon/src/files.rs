@@ -543,7 +543,9 @@ mod tests {
                 if p.symlink_metadata().unwrap().is_dir() {
                     stack.push(p);
                 } else {
-                    out.push(p.strip_prefix(root).unwrap().display().to_string());
+                    // `/` on every OS, so one expected list serves Windows too.
+                    let rel = p.strip_prefix(root).unwrap().display().to_string();
+                    out.push(rel.replace('\\', "/"));
                 }
             }
         }
