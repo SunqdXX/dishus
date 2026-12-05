@@ -402,7 +402,7 @@ async fn audio_stats(s: &dishus_core::Session, secs: u64) -> Result<()> {
     Ok(())
 }
 
-/// Whole-run receiver numbers for `view` (see the quality lab in docs/PLAN.md).
+/// Whole-run receiver numbers for `view`, for comparing stream quality runs.
 #[derive(Default)]
 struct RunStats {
     frames: u64,

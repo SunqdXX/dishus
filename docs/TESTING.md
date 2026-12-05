@@ -1,4 +1,4 @@
-# Manual test checklist — Hyprland + NVIDIA + a real Android phone
+# Manual test checklist on Hyprland + NVIDIA + a real Android phone
 
 The automated tests (`cargo test --workspace`) cover protocol, pairing, expiry, allowlist rejection,
 revoke, kill and key release against a fake capture/input backend. This checklist covers what they

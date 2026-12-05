@@ -98,11 +98,6 @@ impl Incoming {
         Err(io::Error::other("no free file name"))
     }
 
-    /// Where the data goes until it is complete.
-    pub fn part_path(&self) -> &Path {
-        &self.part
-    }
-
     pub fn write(&mut self, data: &[u8]) -> io::Result<()> {
         self.file
             .as_mut()

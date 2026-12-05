@@ -294,17 +294,6 @@ impl Core {
         self.with_vault(|u| Ok(vault::seal(&u.password, &u.data, KdfParams::default())?))
     }
 
-    pub fn change_password(&self, old: String, new: String) -> Result<Vec<u8>, DishusError> {
-        self.with_vault(|u| {
-            if *u.password != old {
-                return Err(DishusError::WrongPassword);
-            }
-            let blob = vault::seal(&new, &u.data, KdfParams::default())?;
-            u.password = new.into();
-            Ok(blob)
-        })
-    }
-
     pub fn paired_pcs(&self) -> Result<Vec<PcInfo>, DishusError> {
         self.with_vault(|u| Ok(u.data.pcs.iter().map(PcInfo::from).collect()))
     }

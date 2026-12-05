@@ -88,7 +88,7 @@ if [ -x "$bin/dishus-share-picker" ] && command -v hyprctl >/dev/null 2>&1; then
     echo "        allow_token_by_default = true"
     echo "        custom_picker_binary = $bin/dishus-share-picker"
     echo "    }"
-    echo "  then: systemctl --user restart xdg-desktop-portal-hyprland   (README: 'Hyprland: no screen-share popup on the PC')"
+    echo "  then: systemctl --user restart xdg-desktop-portal-hyprland   (https://github.com/SunqdXX/dishus/blob/main/docs/TROUBLESHOOTING.md#hyprland-a-screen-share-popup-on-the-pc)"
   fi
 fi
 

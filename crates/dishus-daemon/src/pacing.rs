@@ -4,7 +4,7 @@
 //! Why: on a link slower than the stream, dropping an encoded P-frame breaks the reference
 //! chain and costs a keyframe, about 60x the size of a P-frame at 1440p. The sender used to do
 //! exactly that, and on a 3 Mbit/s link sent 14 to 17 Mbit/s of keyframes with the picture
-//! frozen for most of the time (see docs/PLAN.md, "Stream quality, 2026-12"). Now the queue is
+//! frozen for most of the time. Now the queue is
 //! measured in bytes against what the link delivers, the controller lowers fps and bitrate
 //! first, and the picture size steps down (never below 720p) only after that.
 

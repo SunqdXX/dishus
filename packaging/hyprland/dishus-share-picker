@@ -7,7 +7,7 @@
 # picker consumes it (one-shot) and answers "the focused monitor, whole screen, remember".
 # In every other case it runs your normal picker, unchanged.
 #
-# Install (see README "Hyprland: no screen-share dialog"):
+# Install (see https://github.com/SunqdXX/dishus/blob/main/docs/TROUBLESHOOTING.md#hyprland-a-screen-share-popup-on-the-pc):
 #   install -Dm755 dishus-share-picker ~/.local/bin/dishus-share-picker
 #   ~/.config/hypr/xdph.conf:   screencopy { custom_picker_binary = /home/YOU/.local/bin/dishus-share-picker }
 # Your previous picker (default: hyprland-share-picker) can be named, one path per line, in

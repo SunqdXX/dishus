@@ -2,8 +2,7 @@
 //!
 //! iroh warns "Ignoring connection: accepting failed: ... authentication failed" for every first
 //! QUIC packet that fails its integrity check: before TLS and before the pairing gate, nothing is
-//! kept. With a fixed UDP port and port mapping that is ~30 lines an hour of scanner traffic
-//! (docs/PLAN.md, "Unexplained log noise"). They are counted here and logged as one line per hour,
+//! kept. With a fixed UDP port and port mapping that is ~30 lines an hour of scanner traffic. They are counted here and logged as one line per hour,
 //! so a spike still shows.
 
 use std::{

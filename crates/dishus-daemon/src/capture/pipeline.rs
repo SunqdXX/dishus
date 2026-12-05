@@ -151,7 +151,7 @@ fn source_desc(src: &Source, p: &Params) -> Result<String> {
             // pipewiresrc takes ownership of the fd it is given, so hand it a dup.
             let dup = fd.try_clone().context("dup pipewire fd")?;
             // Force system-memory buffers: NVENC/VA/x264 all accept them and it avoids
-            // driver-specific DMA-BUF import paths (a TODO for zero-copy, see docs/PLAN.md).
+            // driver-specific DMA-BUF import paths (zero-copy would need those).
             format!(
                 "pipewiresrc fd={} path={node} do-timestamp=true keepalive-time=500 always-copy=false ! video/x-raw",
                 dup.into_raw_fd()
