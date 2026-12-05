@@ -9,6 +9,9 @@
 
 <p align="center"><b>Your Android phone as a screen and full keyboard for your PC, from anywhere.</b></p>
 
+<p align="center">Linux and Windows. Peer-to-peer and encrypted end to end: no account, no server of
+ours, and only phones you paired get in (<a href="#security">security</a>).</p>
+
 <p align="center"><img src="docs/media/hero.gif" alt="DiShus: your PC, in your pocket" width="600"></p>
 
 ## Install
