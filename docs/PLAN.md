@@ -366,7 +366,7 @@ the owner's system). .deb:
 installs it with apt and runs it; the binaries need glibc 2.39 (Ubuntu 24.04+, Debian 13+).
 
 Release number (owner, 2026-12-03): 0.69 (crate 0.69.0, APK versionCode 8), not 0.4.0.
-Branch `readme-0.4` is the release line (version, README, logo); not merged into main yet.
+Branch `readme-0.4` is the release line (version, README, logo); merged into main on 2026-12-03.
 
 Bug found by the owner on their PC (2026-12-03), before the release: a picture from the phone
 was refused with "the PC could not save the file". The systemd unit's sandbox
@@ -413,6 +413,25 @@ set it off explicitly.
    README: threat model section. SECURITY.md: received files section and threat rows for files;
    corrected: it claimed `PrivateTmp` (not set, see the unit) and an Android path "never run on a
    device".
+
+2. Update notifications (owner's decisions 2026-12-04: no signed checksums yet, Windows only
+   notifies, Linux notification on by default, versions 1.31, 1.69, 2.31... compared per part).
+   Shared choice in `dishus-proto/src/update.rs`; PC `[updates] check/beta`, daily check plus a
+   notification once per version, doctor line; app: check on start at most once a day,
+   Settings → Updates, download on tap, SHA256SUMS + package + newer versionCode + same signing
+   certificate, then PackageInstaller. Phone test 2026-12-05 on the owner's Fold7 (fake release
+   list through adb reverse; test build A = 0.69 vc 8 with `-Pdishus.updateUrl`): one list
+   request on start, downloads only after taps, headers Accept / Accept-Encoding / Connection /
+   Host / User-Agent `DiShus/0.69` only; wrong checksum refused; APK signed with another key
+   (correct checksum) refused; the real release-signed 1.31-test (vc 9) installed through
+   Android's dialog, first-install date kept (data and pairing kept, owner confirmed). The test
+   build stays on the phone, so the real 1.31 needs versionCode 10+. Found: a release list cached
+   before a release's files change gives "larger than the release says" until Check now (fine for
+   real releases, whose files don't change). Owner's remark: Play Protect / Samsung scan screens
+   on sideloaded installs look scary; options given (Play, developer verification, F-Droid),
+   owner to decide. Not tested: the daily limit on the phone across restarts (the 1.31-test
+   build talks to real GitHub, which can't be watched; the rule is the same `due()` the first
+   start used), Windows (no local Windows build; CI builds it on push).
 
 ## File send, phone to PC (branch file-send 2026-11-14; merged into `next` 2026-12-02)
 
