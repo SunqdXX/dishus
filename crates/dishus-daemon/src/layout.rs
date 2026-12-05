@@ -175,7 +175,7 @@ mod tests {
         p.0 >= a.x && i64::from(p.0) < a.right() && p.1 >= a.y && i64::from(p.1) < a.bottom()
     }
 
-    /// The owner's desk: 2560x1440 at 0,0 and a 1920x1080 monitor turned upright on its right.
+    /// A test desk: 2560x1440 at 0,0 and a 1920x1080 monitor turned upright on its right.
     fn desk() -> Vec<Rect> {
         vec![r(0, 0, 2560, 1440), r(2560, 0, 1080, 1920)]
     }

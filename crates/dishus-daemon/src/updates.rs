@@ -1,7 +1,7 @@
 //! Update check on the PC: a line in `dishus doctor`, and a desktop notification once per new
 //! version (at most one check a day). Nothing is downloaded or replaced: on Linux packages do
 //! that, on Windows the user downloads the new installer (no self-replacing until releases are
-//! signed, owner's call 2026-12-04). `[updates] check = false` stops every request.
+//! signed). `[updates] check = false` stops every request.
 //!
 //! The only request is a GET of [`update::RELEASES_API`] with the User-Agent `DiShus/<version>`;
 //! see [`dishus_proto::update`].

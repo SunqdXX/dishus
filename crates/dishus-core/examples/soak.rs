@@ -1,4 +1,4 @@
-//! Soak/scenario client for end-to-end tests against a real daemon (see docs/TESTING.md).
+//! Soak/scenario client for end-to-end tests against a real daemon (see docs/dev/TESTING.md).
 //! Each command prints one `RESULT ...` line on stdout and exits non-zero on failure.
 //!
 //! ```text

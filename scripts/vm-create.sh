@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Create the Windows 11 test VM and start its unattended install (about an hour on an HDD).
-# Needs in $DIR/iso: win11.iso (a Windows 11 ISO from Microsoft), virtio-win.iso, OpenSSH-Win64.msi. See docs/WINDOWS-TESTING.md.
+# Needs in $DIR/iso: win11.iso (a Windows 11 ISO from Microsoft), virtio-win.iso, OpenSSH-Win64.msi. See docs/dev/WINDOWS-TESTING.md.
 . "$(dirname "$0")/vm-common.sh"
 here=$(cd "$(dirname "$0")" && pwd)
 iso=${DISHUS_VM_ISO:-$DIR/iso/win11.iso}

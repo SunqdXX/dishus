@@ -14,8 +14,8 @@ android {
         applicationId = "org.dishus.app"
         minSdk = 28
         targetSdk = 35
-        // -Pdishus.versionCode / -Pdishus.versionName: test builds only. The owner's phone keeps the
-        // test build "1.31-test" (versionCode 9): the real 1.31 must use versionCode 10 or higher.
+        // -Pdishus.versionCode / -Pdishus.versionName: test builds only. Test builds of 1.31 used
+        // versionCode 9, so the real 1.31 must use versionCode 10 or higher.
         versionCode = (project.findProperty("dishus.versionCode") as String?)?.toInt() ?: 8
         versionName = (project.findProperty("dishus.versionName") as String?) ?: "0.69"
         // -Pdishus.updateUrl: test builds only, a local fake release list (plain http through

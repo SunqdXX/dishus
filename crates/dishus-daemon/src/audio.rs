@@ -105,7 +105,7 @@ pub const RESTART_EVERY_SECS: u32 = 20;
 
 /// Watches how many packets the capture hands over each second.
 ///
-/// Seen on the owner's PC (2026-11-14): sometimes a freshly started capture delivers only ~30
+/// Seen on a Hyprland PC with PipeWire: sometimes a freshly started capture delivers only ~30
 /// packets a second, numbered without gaps, so the phone runs dry and stutters until the sound is
 /// turned off and on. A new capture fixes it, so this does the same by itself. Zero packets is
 /// fine: an idle output sends nothing.

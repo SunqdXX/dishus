@@ -42,7 +42,7 @@ pub struct UpdatesConfig {
 
 impl Default for UpdatesConfig {
     fn default() -> Self {
-        // On by default (owner, 2026-12-04), once per version, `check = false` turns it off.
+        // On by default, once per version, `check = false` turns it off.
         Self {
             check: true,
             beta: false,
@@ -64,7 +64,7 @@ pub struct FilesConfig {
 impl Default for FilesConfig {
     fn default() -> Self {
         Self {
-            // On by default (owner, 2026-12-03): only paired phones can send, files only go into
+            // On by default: only paired phones can send, files only go into
             // Downloads/DiShus, are never opened and never replace anything. `enabled = false`
             // turns it off.
             enabled: true,

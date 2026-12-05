@@ -545,7 +545,7 @@ mod tests {
         assert!(s.geometry().rects.is_empty());
     }
 
-    /// `hyprctl monitors -j` on the owner's desk (trimmed): a 2560x1440 and a 1920x1080 turned
+    /// `hyprctl monitors -j` on a test desk (trimmed): a 2560x1440 and a 1920x1080 turned
     /// upright on its right. The portal said 0,0 for both.
     #[test]
     fn hyprland_positions_come_from_hyprctl() {

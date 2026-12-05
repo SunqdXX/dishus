@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn versions_compare_part_by_part_as_numbers() {
-        // The owner's scheme: 0.69 < 1.31 < 1.69 < 2.31 < 2.69 < 3.31 ...
+        // The release numbering: 0.69 < 1.31 < 1.69 < 2.31 < 2.69 < 3.31 ...
         let order = [
             "0.1.0",
             "0.1.4",

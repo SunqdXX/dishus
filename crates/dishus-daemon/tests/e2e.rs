@@ -163,7 +163,7 @@ fn fake_stream(stall_after: Option<u64>) -> anyhow::Result<EncodedStream> {
 /// Opening capture takes this long (a slow portal / first worker start); optional stall.
 /// Audio: counts how often it was opened; `slow_first_audio` makes the first audio capture
 /// deliver 30 packets a second (still 20 ms each, timestamps without gaps), like the slow
-/// PipeWire capture seen on the owner's PC.
+/// PipeWire capture seen on a real PC.
 struct FakeCapture {
     open_delay: Duration,
     stall_after: Option<u64>,
@@ -1775,7 +1775,7 @@ async fn dishus_send_without_a_phone_or_a_file() {
     }
 }
 
-/// The owner's desk: 2560x1440, and a rotated 1080x1920 monitor on its right.
+/// A test desk: 2560x1440, and a rotated 1080x1920 monitor on its right.
 fn desk(connected: u32, shared: usize) -> Geometry {
     let rects = [
         Rect {
