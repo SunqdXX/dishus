@@ -132,7 +132,7 @@ fun ListRow(
                 },
             )
             subtitle?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = subtitleColor ?: P.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = subtitleColor ?: P.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
         value?.let {
@@ -168,15 +168,16 @@ fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
 @Composable
 fun <T> Segmented(options: List<Pair<String, T>>, selected: T, modifier: Modifier = Modifier, onPick: (T) -> Unit) {
     Row(
-        modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(11.dp)).background(P.fill).padding(3.dp),
+        modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(11.dp)).background(P.fill).padding(horizontal = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         for ((label, v) in options) {
             val on = v == selected
             Box(
-                Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(8.dp))
-                    .background(if (on) P.thumb else Color.Transparent)
-                    .selectable(on, role = Role.Tab, onClick = { onPick(v) }),
+                // The whole height takes the tap; the raised part is a little smaller.
+                Modifier.weight(1f).height(48.dp).selectable(on, role = Role.Tab, onClick = { onPick(v) })
+                    .padding(vertical = 3.dp).clip(RoundedCornerShape(8.dp))
+                    .background(if (on) P.thumb else Color.Transparent),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

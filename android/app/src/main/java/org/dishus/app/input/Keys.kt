@@ -1,7 +1,26 @@
 package org.dishus.app.input
 
 /** One key on the on-screen PC keyboard. `code` is a Linux evdev keycode. */
-data class Key(val label: String, val code: Int, val weight: Float = 1f, val shiftLabel: String? = null)
+data class Key(val label: String, val code: Int, val weight: Float = 1f, val shiftLabel: String? = null) {
+    /** What a screen reader says: names where the label is a drawing or cut short. */
+    val spoken: String
+        get() = when (code) {
+            Evdev.BACKSPACE -> "Backspace"
+            Evdev.UP -> "Up"
+            Evdev.DOWN -> "Down"
+            Evdev.LEFT -> "Left"
+            Evdev.RIGHT -> "Right"
+            Evdev.ESC -> "Escape"
+            Evdev.SYSRQ -> "Print screen"
+            Evdev.DELETE -> "Delete"
+            Evdev.INSERT -> "Insert"
+            Evdev.PAGEUP -> "Page up"
+            Evdev.PAGEDOWN -> "Page down"
+            Evdev.RIGHTSHIFT -> "Right shift"
+            Evdev.RIGHTCTRL -> "Right ctrl"
+            else -> label
+        }
+}
 
 /** Linux input-event-codes.h values used by the keyboard. */
 object Evdev {

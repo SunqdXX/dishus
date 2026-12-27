@@ -6,10 +6,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -96,13 +99,18 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
     LaunchedEffect(bg) { if (bg) controller.stop() else controller.start() }
     DisposableEffect(controller) { onDispose { controller.shutdown() } }
     BackHandler { controller.releaseAll(); onExit() }
+    // Watching the PC or sending a file isn't touching the phone: don't let it sleep meanwhile.
+    val view = LocalView.current
+    DisposableEffect(ui.connected) {
+        view.keepScreenOn = ui.connected
+        onDispose { view.keepScreenOn = false }
+    }
 
     // Landscape: immersive (system bars hidden, an edge swipe shows them for a moment), the PC
     // screen takes the whole display and the keyboard comes and goes with the bottom handle.
     // Rotation doesn't recreate the activity (manifest configChanges): session and stream stay.
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var keyboardInLandscape by remember { mutableStateOf(false) }
-    val view = LocalView.current
     DisposableEffect(landscape) {
         val window = (view.context as? Activity)?.window
         val bars = window?.let { WindowCompat.getInsetsController(it, view) }
@@ -187,7 +195,11 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
         }
         // ---- 40 %: keyboard ----
         if (showKeyboard) {
-            PcKeyboard(controller, ui.mods, app.prefs.haptics, Modifier.fillMaxWidth().weight(keyboardShare))
+            PcKeyboard(
+                controller, ui.mods, app.prefs.haptics,
+                Modifier.fillMaxWidth().weight(keyboardShare)
+                    .windowInsetsPadding(if (landscape) WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal) else WindowInsets(0)),
+            )
         }
     }
 
@@ -273,8 +285,9 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
 private fun KeyboardHandle(shown: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) {
     var drag by remember { mutableStateOf(0f) }
     Box(
-        modifier.padding(bottom = 6.dp).size(width = 96.dp, height = 28.dp)
-            .clickable { onChange(!shown) }
+        modifier.size(width = 96.dp, height = 48.dp)
+            .clickable(onClickLabel = if (shown) "Hide" else "Show", role = Role.Button) { onChange(!shown) }
+            .semantics { contentDescription = "Keyboard" }
             .pointerInput(shown) {
                 detectVerticalDragGestures(
                     onDragStart = { drag = 0f },
@@ -283,9 +296,9 @@ private fun KeyboardHandle(shown: Boolean, modifier: Modifier, onChange: (Boolea
                     },
                 ) { _, dy -> drag += dy }
             },
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        Box(Modifier.size(width = 44.dp, height = 5.dp).glass(P, RoundedCornerShape(3.dp)).background(Color(0x80FFFFFF)))
+        Box(Modifier.padding(bottom = 17.dp).size(width = 44.dp, height = 5.dp).glass(P, RoundedCornerShape(3.dp)).background(Color(0x80FFFFFF)))
     }
 }
 
@@ -387,6 +400,11 @@ private fun QuickSettings(
                     enabled = ui.connected || ui.recordingSince != null, onClick = onRecord,
                     destructive = ui.recordingSince != null,
                 )
+                val kept = remember(ui.recordingSince, ui.notice) { if (ui.recordingSince == null) c.captures() else emptyList() }
+                if (kept.isNotEmpty()) {
+                    RowDivider()
+                    ListRow("Not in the gallery yet", value = "${kept.size}", chevron = true, onClick = { onDismiss(); c.showCaptures(kept) })
+                }
             }
             Section {
                 if (ui.filesSupported) {

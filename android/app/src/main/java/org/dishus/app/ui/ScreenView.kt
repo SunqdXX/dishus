@@ -67,67 +67,71 @@ fun ScreenView(controller: RemoteController, videoW: Int, videoH: Int, pointerSp
                     var pinching = false
                     var prevSpan = 0f
                     var prevCentroid = Offset.Zero
-                    while (true) {
-                        // down.uptimeMillis uses the SystemClock.uptimeMillis() time base
-                        val remaining = vc.longPressTimeoutMillis - (SystemClock.uptimeMillis() - startTime)
-                        val event = if (!moved && !longFired && maxPointers == 1 && !dragMode) {
-                            if (remaining > 0) withTimeoutOrNull(remaining) { awaitPointerEvent(PointerEventPass.Main) } else null
-                        } else {
-                            awaitPointerEvent(PointerEventPass.Main)
-                        }
-                        if (event == null) {
-                            controller.click(1) // long-press → right click
-                            longFired = true
-                            continue
-                        }
-                        val pressed = event.changes.filter { it.pressed }
-                        if (pressed.isEmpty()) break
-                        if (pressed.size > maxPointers) {
-                            maxPointers = pressed.size
-                            if (pressed.size >= 2) {
-                                prevSpan = span(pressed.map { it.position })
-                                prevCentroid = centroid(pressed.map { it.position })
-                            }
-                        }
-                        if (pressed.size == 1 && maxPointers == 1) {
-                            val c = pressed[0]
-                            val d = c.positionChange()
-                            if (!moved && (c.position - start).getDistance() > vc.touchSlop) moved = true
-                            if (moved) {
-                                fracX += d.x * pointerSpeed / zoom
-                                fracY += d.y * pointerSpeed / zoom
-                                val ix = fracX.toInt(); val iy = fracY.toInt()
-                                fracX -= ix; fracY -= iy
-                                controller.mouseMove(ix, iy)
-                            }
-                        } else if (pressed.size >= 2) {
-                            val pts = pressed.map { it.position }
-                            val s = span(pts)
-                            val ctr = centroid(pts)
-                            if (!pinching && abs(s - prevSpan) > vc.touchSlop * 2) pinching = true
-                            if (pinching) {
-                                val factor = if (prevSpan > 0f) s / prevSpan else 1f
-                                val newZoom = (zoom * factor).coerceIn(1f, 5f)
-                                pan = if (newZoom <= 1.001f) Offset.Zero else pan + (ctr - prevCentroid)
-                                zoom = newZoom
+                    // finally: a drag cut short (the view goes away) must not leave the button down.
+                    try {
+                        while (true) {
+                            // down.uptimeMillis uses the SystemClock.uptimeMillis() time base
+                            val remaining = vc.longPressTimeoutMillis - (SystemClock.uptimeMillis() - startTime)
+                            val event = if (!moved && !longFired && maxPointers == 1 && !dragMode) {
+                                if (remaining > 0) withTimeoutOrNull(remaining) { awaitPointerEvent(PointerEventPass.Main) } else null
                             } else {
-                                val d = ctr - prevCentroid
-                                if (d.getDistance() > 0f) moved = true
-                                // 1 px of finger travel ≈ 4 hi-res units (≈ 30 px per notch)
-                                scrollAccX += d.x * -4f
-                                scrollAccY += d.y * -4f
-                                val sx = scrollAccX.toInt(); val sy = scrollAccY.toInt()
-                                scrollAccX -= sx; scrollAccY -= sy
-                                controller.scroll(sx, sy)
+                                awaitPointerEvent(PointerEventPass.Main)
                             }
-                            prevSpan = s
-                            prevCentroid = ctr
+                            if (event == null) {
+                                controller.click(1) // long-press → right click
+                                longFired = true
+                                continue
+                            }
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size > maxPointers) {
+                                maxPointers = pressed.size
+                                if (pressed.size >= 2) {
+                                    prevSpan = span(pressed.map { it.position })
+                                    prevCentroid = centroid(pressed.map { it.position })
+                                }
+                            }
+                            if (pressed.size == 1 && maxPointers == 1) {
+                                val c = pressed[0]
+                                val d = c.positionChange()
+                                if (!moved && (c.position - start).getDistance() > vc.touchSlop) moved = true
+                                if (moved) {
+                                    fracX += d.x * pointerSpeed / zoom
+                                    fracY += d.y * pointerSpeed / zoom
+                                    val ix = fracX.toInt(); val iy = fracY.toInt()
+                                    fracX -= ix; fracY -= iy
+                                    controller.mouseMove(ix, iy)
+                                }
+                            } else if (pressed.size >= 2) {
+                                val pts = pressed.map { it.position }
+                                val s = span(pts)
+                                val ctr = centroid(pts)
+                                if (!pinching && abs(s - prevSpan) > vc.touchSlop * 2) pinching = true
+                                if (pinching) {
+                                    val factor = if (prevSpan > 0f) s / prevSpan else 1f
+                                    val newZoom = (zoom * factor).coerceIn(1f, 5f)
+                                    pan = if (newZoom <= 1.001f) Offset.Zero else pan + (ctr - prevCentroid)
+                                    zoom = newZoom
+                                } else {
+                                    val d = ctr - prevCentroid
+                                    if (d.getDistance() > 0f) moved = true
+                                    // 1 px of finger travel ≈ 4 hi-res units (≈ 30 px per notch)
+                                    scrollAccX += d.x * -4f
+                                    scrollAccY += d.y * -4f
+                                    val sx = scrollAccX.toInt(); val sy = scrollAccY.toInt()
+                                    scrollAccX -= sx; scrollAccY -= sy
+                                    controller.scroll(sx, sy)
+                                }
+                                prevSpan = s
+                                prevCentroid = ctr
+                            }
+                            event.changes.forEach { it.consume() }
                         }
-                        event.changes.forEach { it.consume() }
+                    } finally {
+                        if (dragMode) controller.button(0, false)
                     }
                     when {
-                        dragMode -> controller.button(0, false)
-                        longFired || pinching -> {}
+                        dragMode || longFired || pinching -> {}
                         maxPointers == 2 && !moved -> controller.click(1)
                         maxPointers == 1 && !moved -> {
                             controller.click(0)

@@ -16,6 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -122,7 +123,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         runJob?.cancel()
         mods.clear()
         publishMods()
-        _ui.value = _ui.value.copy(connected = false, status = "Disconnected")
+        _ui.update { it.copy(connected = false, status = "Disconnected") }
     }
 
     fun shutdown() {
@@ -150,7 +151,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         var backoff = 1000L
         val deviceName = (Build.MODEL ?: "Android").take(64)
         while (currentCoroutineContext().isActive) {
-            _ui.value = _ui.value.copy(status = "Connecting…", connected = false)
+            _ui.update { it.copy(status = "Connecting…", connected = false) }
             val s = try {
                 app.core.connect(pcId, deviceName, app.prefs.toSend(stream()))
             } catch (e: CancellationException) {
@@ -160,15 +161,15 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                 val pc = runCatching { app.core.pairedPcs().firstOrNull { it.id == pcId } }.getOrNull()
                 if (refusal == "Expired" || (pc != null && pc.expiresAt.toLong() <= System.currentTimeMillis() / 1000)) {
                     // Retrying can never succeed.
-                    _ui.value = _ui.value.copy(fatal = true, status = EXPIRED_MSG)
+                    _ui.update { it.copy(fatal = true, status = EXPIRED_MSG) }
                     return
                 }
                 if (refusal == "Lockdown") {
                     // Keep trying slowly: `dishus unlock` at the PC is a deliberate act.
-                    _ui.value = _ui.value.copy(status = LOCKDOWN_MSG)
+                    _ui.update { it.copy(status = LOCKDOWN_MSG) }
                     backoff = backoff.coerceAtLeast(5_000)
                 } else {
-                    _ui.value = _ui.value.copy(status = "Can't reach PC: ${e.message?.take(120)}")
+                    _ui.update { it.copy(status = "Can't reach PC: ${e.message?.take(120)}") }
                 }
                 delay(backoff)
                 backoff = (backoff * 2).coerceAtMost(15_000)
@@ -179,10 +180,10 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
             try {
                 session = s
                 val audioOk = s.audioSupported()
-                _ui.value = _ui.value.copy(
+                _ui.update { it.copy(
                     audioSupported = audioOk, audioOn = audioOk && app.prefs.audioOn,
                     filesSupported = false, filesInfo = null,
-                )
+                ) }
                 if (audioOk && app.prefs.audioOn) runCatching { s.setAudio(true) }
                 coroutineScope {
                     val video = launch(decodeDispatcher) { quietly("video") { videoLoop(s) } }
@@ -210,7 +211,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                 mods.clear(); publishMods()
             }
             val fatal = reason in setOf("Revoked", "Killed", "Expired")
-            _ui.value = _ui.value.copy(
+            _ui.update { it.copy(
                 connected = false,
                 fatal = fatal,
                 status = when (reason) {
@@ -221,7 +222,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                     "Lockdown" -> LOCKDOWN_MSG
                     else -> "Disconnected ($reason). Reconnecting…"
                 },
-            )
+            ) }
             if (fatal || reason == "Replaced") return
             if (reason == "Lockdown") backoff = backoff.coerceAtLeast(5_000)
             // The PC went quiet (usually the network changed under us): retry at once; if it is
@@ -235,23 +236,23 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         while (true) {
             when (val ev = s.nextControl()) {
                 null -> continue
-                is ControlEvent.Welcome -> _ui.value = _ui.value.copy(
+                is ControlEvent.Welcome -> _ui.update { it.copy(
                     connected = true, status = "Connected to ${ev.pcName}",
                     monitors = ev.monitors, expiresAt = ev.expiresAt.toLong(), fatal = false,
                     monitor = stream().monitor.toInt().takeIf { it < ev.monitors.size } ?: 0,
-                )
+                ) }
                 is ControlEvent.StreamInfo -> {
-                    _ui.value = _ui.value.copy(
+                    _ui.update { it.copy(
                         encoder = ev.encoder, width = ev.width.toInt(), height = ev.height.toInt(),
                         fps = ev.fps.toInt(), bitrateKbps = ev.bitrateKbps.toInt(),
-                    )
+                    ) }
                     withContext(decodeDispatcher) { decoder?.reset(ev.width.toInt(), ev.height.toInt()) }
                 }
                 is ControlEvent.Renewed -> {
-                    _ui.value = _ui.value.copy(expiresAt = ev.expiresAt.toLong(), notice = "Pairing renewed")
+                    _ui.update { it.copy(expiresAt = ev.expiresAt.toLong(), notice = "Pairing renewed") }
                     runCatching { app.core.recordRenewal(pcId, ev.expiresAt); app.persistVault() }
                 }
-                is ControlEvent.Notice -> _ui.value = _ui.value.copy(notice = ev.message)
+                is ControlEvent.Notice -> _ui.update { it.copy(notice = ev.message) }
                 is ControlEvent.AudioStarted -> {
                     Log.i("DishusAudio", "PC audio started: ${ev.sampleRate} Hz, ${ev.channels} ch")
                     audioSpec = Recorder.AudioSpec(ev.sampleRate.toInt(), ev.channels.toInt())
@@ -342,7 +343,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
     fun setAudio(on: Boolean) {
         if (!_ui.value.audioSupported) return
         app.prefs.audioOn = on
-        _ui.value = _ui.value.copy(audioOn = on)
+        _ui.update { it.copy(audioOn = on) }
         send { it.setAudio(on) }
         // Off: free the player now (audio focus, the speaker path); a new stream gets a new one.
         if (!on) scope.launch(audioDispatcher) { releasePlayer() }
@@ -363,10 +364,10 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                     PhoneDownloads.freeBytes() < MIN_FREE_RECORDING -> stopRecording("the phone's storage is almost full")
                 }
             }
-            _ui.value = _ui.value.copy(
+            _ui.update { it.copy(
                 rttMs = s.rttMs().toLong(), path = s.path(),
                 filesSupported = files != null, filesInfo = files,
-            )
+            ) }
         }
     }
 
@@ -397,13 +398,13 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
             } catch (e: Exception) {
                 problem = (e as? DishusException)?.message ?: e.message ?: "failed"
             } finally {
-                _ui.value = _ui.value.copy(
+                _ui.update { it.copy(
                     transfer = null,
                     notice = buildString {
                         if (done.isNotEmpty()) append("Sent to Downloads/DiShus on the PC:\n" + done.joinToString("\n"))
                         if (problem != null) { if (isNotEmpty()) append("\n\n"); append(problem) }
                     }.ifEmpty { null },
-                )
+                ) }
             }
         }
     }
@@ -426,7 +427,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
     /** Returns the name the PC saved it as. */
     private suspend fun sendOne(s: RemoteSession, uri: android.net.Uri, name: String, size: Long, index: Int, count: Int): String? {
         val shown = name.take(200)
-        _ui.value = _ui.value.copy(transfer = Transfer(shown, 0, size, index, count, 0.0))
+        _ui.update { it.copy(transfer = Transfer(shown, 0, size, index, count, 0.0)) }
         val f: FileSend = s.sendFile(shown, size.toULong())
         try {
             val t0 = System.nanoTime()
@@ -446,12 +447,12 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                     if (now - last > 200_000_000L) {
                         last = now
                         val mbs = total / 1e6 / ((now - t0) / 1e9).coerceAtLeast(0.001)
-                        _ui.value = _ui.value.copy(transfer = Transfer(shown, total, size, index, count, mbs))
+                        _ui.update { it.copy(transfer = Transfer(shown, total, size, index, count, mbs)) }
                     }
                 }
                 if (total != size) throw IllegalStateException("$name was shorter than its size")
             }
-            _ui.value = _ui.value.copy(transfer = _ui.value.transfer?.copy(sent = size))
+            _ui.update { it.copy(transfer = it.transfer?.copy(sent = size)) }
             return f.finish()
         } catch (e: Throwable) {
             f.cancel()
@@ -506,17 +507,26 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         val size = f.size().toLong() // at most 4 GB here
         val reply = kotlinx.coroutines.CompletableDeferred<Boolean>()
         offerReply = reply
-        _ui.value = _ui.value.copy(offer = Offer(name, size))
+        _ui.update { it.copy(offer = Offer(name, size)) }
         val ok = try {
             withTimeoutOrNull(60_000) { reply.await() } ?: false
         } finally {
             offerReply = null
-            _ui.value = _ui.value.copy(offer = null)
+            _ui.update { it.copy(offer = null) }
         }
         if (!ok) { runCatching { f.decline(DeclineReason.Declined) }; return }
 
-        f.accept()
-        val t = PhoneDownloads.create(app, name)
+        var made: PhoneDownloads.Target? = null
+        val t = try {
+            PhoneDownloads.create(app, name).also { made = it; f.accept() }
+        } catch (e: Exception) {
+            // Said here: thrown further, it would end the loop and no later file would arrive.
+            made?.let { runCatching { it.out.close() }; PhoneDownloads.discard(app, it) }
+            f.cancel()
+            if (e is CancellationException) throw e
+            showNotice("$name from the PC wasn't saved: ${e.message ?: "failed"}.")
+            return
+        }
         cancelledHere = false
         receiving = f
         var complete = false
@@ -524,7 +534,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
             val t0 = System.nanoTime()
             var last = 0L
             var got = 0L
-            _ui.value = _ui.value.copy(transfer = Transfer(name, 0, size, 1, 1, 0.0, fromPc = true))
+            _ui.update { it.copy(transfer = Transfer(name, 0, size, 1, 1, 0.0, fromPc = true)) }
             t.out.use { out ->
                 while (true) {
                     val c = f.read() ?: break
@@ -534,16 +544,16 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                     if (now - last > 200_000_000L) {
                         last = now
                         val mbs = got / 1e6 / ((now - t0) / 1e9).coerceAtLeast(0.001)
-                        _ui.value = _ui.value.copy(transfer = Transfer(name, got, size, 1, 1, mbs, fromPc = true))
+                        _ui.update { it.copy(transfer = Transfer(name, got, size, 1, 1, mbs, fromPc = true)) }
                     }
                 }
             }
             complete = true
             val saved = PhoneDownloads.publish(app, t)
             runCatching { f.saved(saved) }
-            _ui.value = _ui.value.copy(
+            _ui.update { it.copy(
                 transfer = null, notice = "Saved in Downloads/DiShus as $saved", openUri = t.uri, openMime = t.mime,
-            )
+            ) }
         } catch (e: Exception) {
             PhoneDownloads.discard(app, t)
             if (complete) runCatching { f.failed() } else f.cancel()
@@ -553,8 +563,8 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                 else -> e.message ?: "failed"
             }
             // cancelled with the button here: the bar going away says enough
-            _ui.value = if (cancelledHere && !complete) _ui.value.copy(transfer = null)
-                else _ui.value.copy(transfer = null, notice = "$name from the PC wasn't saved: $why.")
+            val notice = if (cancelledHere && !complete) null else "$name from the PC wasn't saved: $why."
+            _ui.update { it.copy(transfer = null, notice = notice ?: it.notice) }
             if (e is CancellationException) throw e
         } finally {
             receiving = null
@@ -563,11 +573,13 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
 
     private fun mb(bytes: Long) = if (bytes >= 1_000_000) "%.1f MB".format(bytes / 1e6) else "${(bytes + 999) / 1000} KB"
 
-    fun clearNotice() { _ui.value = _ui.value.copy(notice = null, openUri = null, openMime = null, galleryFiles = emptyList()) }
+    fun clearNotice() { _ui.update { it.copy(notice = null, openUri = null, openMime = null, galleryFiles = emptyList()) } }
 
     // ---------- capture: screenshot and recording, for demo videos ----------
 
     @Volatile private var recorder: Recorder? = null
+    /** A stopped recording is still being written out. */
+    @Volatile private var finishing = false
     private var audioSpec = Recorder.AudioSpec(48_000, 2)
     /** The picture's view, set by ScreenView: screenshots read the decoded frame from it. */
     var textureView: android.view.TextureView? = null
@@ -586,7 +598,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
             val f = java.io.File(captureDir(android.os.Environment.DIRECTORY_PICTURES), "DiShus-${stamp()}.png")
             try {
                 f.outputStream().use { if (!bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) throw java.io.IOException("PNG failed") }
-                _ui.value = _ui.value.copy(notice = "Screenshot saved in the app (${bmp.width}×${bmp.height}).", galleryFiles = listOf(f))
+                _ui.update { it.copy(notice = "Screenshot saved in the app (${bmp.width}×${bmp.height}).", galleryFiles = listOf(f)) }
             } catch (e: Exception) {
                 f.delete()
                 showNotice("The screenshot wasn't saved: " + (if (PhoneDownloads.freeBytes() < (64L shl 20)) "the phone's storage is full." else e.message))
@@ -603,18 +615,20 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
             captureDir(android.os.Environment.DIRECTORY_MOVIES), "DiShus-${stamp()}",
             if (_ui.value.audioOn) audioSpec else null,
         ) { _ui.value.width to _ui.value.height }
-        _ui.value = _ui.value.copy(recordingSince = android.os.SystemClock.elapsedRealtime())
+        _ui.update { it.copy(recordingSince = android.os.SystemClock.elapsedRealtime()) }
         // start now rather than at the PC's next keyframe
         runCatching { session?.requestKeyframe() }
     }
 
     fun stopRecording(why: String? = null) {
         val r = recorder ?: return
+        finishing = true
         recorder = null
         val since = _ui.value.recordingSince ?: android.os.SystemClock.elapsedRealtime()
-        _ui.value = _ui.value.copy(recordingSince = null)
+        _ui.update { it.copy(recordingSince = null) }
         scope.launch(Dispatchers.IO) {
             val files = r.stop()
+            finishing = false
             val secs = (android.os.SystemClock.elapsedRealtime() - since) / 1000
             val problem = why ?: r.error
             val text = buildString {
@@ -625,11 +639,21 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                 if (r.silent && files.isNotEmpty()) append(" No sound: this phone can't put the PC's sound into an MP4.")
                 if (problem != null) append(" Stopped because $problem.")
             }
-            _ui.value = _ui.value.copy(notice = text, galleryFiles = files)
+            _ui.update { it.copy(notice = text, galleryFiles = files) }
         }
     }
 
-    /** Copies captures into the phone's gallery (Pictures/DiShus, Movies/DiShus). */
+    /** Finished screenshots and recordings still in the app (their notice was dismissed). */
+    fun captures(): List<java.io.File> = if (recorder != null || finishing) emptyList() else
+        listOf(android.os.Environment.DIRECTORY_PICTURES, android.os.Environment.DIRECTORY_MOVIES)
+            .flatMap { captureDir(it).listFiles().orEmpty().toList() }.sortedBy { it.lastModified() }
+
+    fun showCaptures(files: List<java.io.File>) {
+        val n = if (files.size == 1) "1 capture is" else "${files.size} captures are"
+        _ui.update { it.copy(notice = "$n in the app (${mb(files.sumOf { f -> f.length() })}).", galleryFiles = files) }
+    }
+
+    /** Moves captures into the phone's gallery (Pictures/DiShus, Movies/DiShus). */
     fun saveToGallery(files: List<java.io.File>) {
         scope.launch(Dispatchers.IO) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -657,6 +681,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
                         app.contentResolver.delete(uri, null, null)
                         throw e
                     }
+                    f.delete() // it's in the gallery now
                 }
                 showNotice(if (files.size == 1) "Saved to the gallery." else "${files.size} files saved to the gallery.")
             } catch (e: Exception) {
@@ -665,7 +690,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         }
     }
 
-    fun showNotice(text: String) { _ui.value = _ui.value.copy(notice = text) }
+    fun showNotice(text: String) { _ui.update { it.copy(notice = text) } }
 
     // ---------- input ----------
 
@@ -704,7 +729,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
         publishMods()
     }
 
-    private fun publishMods() { _ui.value = _ui.value.copy(mods = HashMap(mods)) }
+    private fun publishMods() { _ui.update { it.copy(mods = HashMap(mods)) } }
 
     fun mouseMove(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
@@ -734,7 +759,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
     fun applyStream(settings: StreamSettings) {
         app.prefs.stream = settings
         app.prefs.setMonitorFor(pcId, settings.monitor.toInt())
-        _ui.value = _ui.value.copy(monitor = settings.monitor.toInt())
+        _ui.update { it.copy(monitor = settings.monitor.toInt()) }
         send { it.setStream(app.prefs.toSend(settings)) }
     }
 

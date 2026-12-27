@@ -76,7 +76,10 @@ fun UpdateScreen(app: DishusApp, o: UpdateOffer, onClose: () -> Unit) {
                     LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth())
                 }
                 Updates.State.Verifying -> Text("Checking the download…", color = P.secondary)
-                Updates.State.Installing -> Text("Opening Android's installer. Tap Install there.", color = P.secondary)
+                Updates.State.Installing -> {
+                    Text("Tap Install in Android's installer.", color = P.secondary)
+                    QuietButton("Open the installer again") { app.updates.reopenInstaller() }
+                }
                 Updates.State.NeedsPermission -> {
                     Text(
                         "Android needs your OK first: allow \"Install unknown apps\" for DiShus, then come back and tap Download again.",

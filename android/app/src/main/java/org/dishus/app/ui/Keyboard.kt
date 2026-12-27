@@ -28,6 +28,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,15 +91,24 @@ private fun KeyCap(k: Key, mod: ModState?, shiftOn: Boolean, haptics: Boolean, c
                     pressed = true
                     if (haptics) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     if (!isMod) c.key(k.code, true)
-                    val up = waitForUpOrCancellation()
-                    pressed = false
-                    if (isMod) {
-                        val held = (up?.uptimeMillis ?: down.uptimeMillis) - down.uptimeMillis
-                        if (up != null && held >= longPressMs) c.modifierLock(k.code) else if (up != null) c.modifierTap(k.code)
-                    } else {
-                        c.key(k.code, false)
+                    // finally: the keyboard can go away under the finger (rotation, its handle),
+                    // and the key must not stay down on the PC.
+                    val up = try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        pressed = false
+                        if (!isMod) c.key(k.code, false)
+                    }
+                    if (isMod && up != null) {
+                        if (up.uptimeMillis - down.uptimeMillis >= longPressMs) c.modifierLock(k.code) else c.modifierTap(k.code)
                     }
                 }
+            }
+            .clearAndSetSemantics {
+                contentDescription = k.spoken
+                role = Role.Button
+                if (mod != null) stateDescription = if (mod == ModState.LOCKED) "Locked" else "On"
+                onClick { if (isMod) c.modifierTap(k.code) else { c.key(k.code, true); c.key(k.code, false) }; true }
             },
         contentAlignment = Alignment.Center,
     ) {

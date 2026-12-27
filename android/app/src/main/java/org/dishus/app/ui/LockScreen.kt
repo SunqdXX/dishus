@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.foundation.background
@@ -30,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -90,7 +94,9 @@ fun LockScreen(app: DishusApp, activity: FragmentActivity) {
     }
 
     Column(
-        Modifier.fillMaxSize().background(P.bg).safeDrawingPadding().padding(horizontal = 28.dp),
+        // Scrolls when it doesn't fit: landscape, or with the keyboard up.
+        Modifier.fillMaxSize().background(P.bg).safeDrawingPadding().verticalScroll(rememberScrollState())
+            .padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -123,21 +129,26 @@ fun LockScreen(app: DishusApp, activity: FragmentActivity) {
             focusedContainerColor = P.row, unfocusedContainerColor = P.row, disabledContainerColor = P.row,
             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
         )
-        val passwordKeys = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+        fun passwordKeys(action: ImeAction) =
+            KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = action)
+        val ready = !busy && pw.length >= 8 && (!creating || pw == pw2)
+        val submit = KeyboardActions(onDone = { if (ready) finishUnlock(pw) })
         Column(
             Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(P.row)
                 .border(0.5.dp, P.border, MaterialTheme.shapes.medium),
         ) {
             TextField(
-                value = pw, onValueChange = { pw = it }, placeholder = { Text("Password", color = P.tertiary) },
-                singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = passwordKeys,
+                value = pw, onValueChange = { pw = it }, placeholder = { Text("Password", color = P.secondary) },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = passwordKeys(if (creating) ImeAction.Next else ImeAction.Done), keyboardActions = submit,
                 colors = fieldColors, modifier = Modifier.fillMaxWidth(),
             )
             if (creating) {
                 RowDivider()
                 TextField(
-                    value = pw2, onValueChange = { pw2 = it }, placeholder = { Text("Repeat password", color = P.tertiary) },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = passwordKeys,
+                    value = pw2, onValueChange = { pw2 = it }, placeholder = { Text("Repeat password", color = P.secondary) },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = passwordKeys(ImeAction.Done), keyboardActions = submit,
                     colors = fieldColors, modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -156,7 +167,7 @@ fun LockScreen(app: DishusApp, activity: FragmentActivity) {
         Spacer(Modifier.height(24.dp))
         PrimaryButton(
             if (busy) "Deriving key…" else if (creating) "Create" else "Unlock",
-            enabled = !busy && pw.length >= 8 && (!creating || pw == pw2),
+            enabled = ready,
         ) { finishUnlock(pw) }
         if (!creating && app.vault.biometricEnabled()) {
             Spacer(Modifier.height(4.dp))

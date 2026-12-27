@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -47,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -111,8 +113,12 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
     LaunchedEffect(pendingForget) {
         if (pendingForget != null) { delay(6_000); commitForget() }
     }
-    // Leaving the screen (connect, lock) carries out a pending forget rather than dropping it.
-    DisposableEffect(Unit) { onDispose { commitForget() } }
+    // Leaving the screen or the app carries out a pending forget rather than dropping it; a
+    // locked vault can't be changed, so that has to happen before the lock.
+    DisposableEffect(Unit) {
+        app.onLeaving = { commitForget() }
+        onDispose { app.onLeaving = null; commitForget() }
+    }
 
     fun pair(link: String) {
         pairing = true; pairError = null
@@ -152,7 +158,9 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
             // First run: one thing to do.
             item {
                 Column(
-                    Modifier.fillParentMaxHeight(0.75f).fillMaxWidth().padding(horizontal = 8.dp),
+                    // At least most of the screen, more when the text needs it (landscape, large fonts).
+                    Modifier.heightIn(min = (LocalConfiguration.current.screenHeightDp * 0.65f).dp)
+                        .fillMaxWidth().padding(horizontal = 8.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -199,7 +207,7 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
                                 leading = { PcIcon() },
                             ) {
                                 Box {
-                                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More for ${pc.name}", tint = P.tertiary) }
+                                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More for ${pc.name}", tint = P.secondary) }
                                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                         DropdownMenuItem(
                                             text = { Text("Forget this PC…", color = P.accent) },
@@ -263,7 +271,7 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
 @Composable
 fun Field(value: String, placeholder: String, minLines: Int = 1, onChange: (String) -> Unit) {
     TextField(
-        value, onChange, placeholder = { Text(placeholder, color = P.tertiary) }, minLines = minLines,
+        value, onChange, placeholder = { Text(placeholder, color = P.secondary) }, minLines = minLines,
         singleLine = minLines == 1, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small,
         textStyle = MaterialTheme.typography.bodyMedium,
         colors = TextFieldDefaults.colors(

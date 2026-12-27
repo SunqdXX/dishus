@@ -13,7 +13,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -53,17 +52,15 @@ private fun Root(app: DishusApp, activity: FragmentActivity) {
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
     var remotePc by rememberSaveable { mutableStateOf<String?>(null) }
-    var autoConnectDone by remember { mutableStateOf(false) }
 
     if (locked) {
         remotePc = null
         LockScreen(app, activity)
         return
     }
-    // Fast connect: straight to the last PC right after unlocking.
+    // Fast connect: straight to the last PC after each unlock.
     LaunchedEffect(Unit) {
-        if (!autoConnectDone && app.prefs.autoConnect) {
-            autoConnectDone = true
+        if (app.prefs.autoConnect) {
             val pcs = runCatching { app.core.pairedPcs() }.getOrDefault(emptyList())
             val target = pcs.firstOrNull { it.id == app.prefs.lastPcId } ?: pcs.singleOrNull()
             if (target != null) remotePc = target.id

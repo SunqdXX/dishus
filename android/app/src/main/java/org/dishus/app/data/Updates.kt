@@ -81,8 +81,9 @@ class Updates(private val app: DishusApp) {
     }
 
     private fun check() {
-        if (_state.value != State.Idle && _state.value !is State.Failed) return
-        _state.value = State.Checking
+        val s = _state.value
+        if (s != State.Idle && s !is State.Failed) return
+        if (!_state.compareAndSet(s, State.Checking)) return
         // Recorded before asking: a failed request still counts, so still at most once a day.
         app.prefs.lastUpdateCheck = System.currentTimeMillis()
         try {
@@ -114,6 +115,8 @@ class Updates(private val app: DishusApp) {
             _state.value = State.NeedsPermission
             return
         }
+        // Set before the work starts, so a second tap can't start a second download.
+        if (!_state.compareAndSet(s, State.Downloading(0, o.apkSize.toLong()))) return
         scope.launch {
             try {
                 val apk = download(o)
@@ -136,7 +139,6 @@ class Updates(private val app: DishusApp) {
         val f = File(dir, "update.apk")
         f.delete()
         val sha = MessageDigest.getInstance("SHA-256")
-        _state.value = State.Downloading(0, total)
         val c = open(o.apkUrl)
         try {
             if (c.responseCode != 200) throw IOException("Download failed: HTTP ${c.responseCode}")
@@ -174,7 +176,9 @@ class Updates(private val app: DishusApp) {
     /** The APK must be this app, newer, and signed with this app's key. */
     private fun checkApk(f: File) {
         val pm = app.packageManager
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        // Android 9, 10 and 13 read a file's certificates only when the old flag is set too.
+        @Suppress("DEPRECATION")
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
         val new = pm.getPackageArchiveInfo(f.path, flags)
             ?: fail(f, "The download is not an Android app. Nothing was installed.")
         val mine = pm.getPackageInfo(app.packageName, flags)
@@ -214,6 +218,18 @@ class Updates(private val app: DishusApp) {
             )
             session.commit(pending.intentSender)
         }
+    }
+
+    /** Android's own install dialog, kept to open it again: it is lost if it couldn't come up. */
+    private var installer: Intent? = null
+
+    internal fun confirmInstall(dialog: Intent) {
+        installer = dialog.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        reopenInstaller()
+    }
+
+    fun reopenInstaller() {
+        installer?.let { runCatching { app.startActivity(it) } }
     }
 
     internal fun installResult(status: Int, message: String?) {
@@ -283,7 +299,7 @@ class InstallResult : BroadcastReceiver() {
                 @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_INTENT)
             }
             if (confirm != null) {
-                context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                app.updates.confirmInstall(confirm)
                 return
             }
         }

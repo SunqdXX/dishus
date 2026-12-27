@@ -47,6 +47,10 @@ class DishusApp : Application() {
      */
     @Volatile private var pickerUntil = 0L
     private var stopped = false
+    /** When being away began (elapsedRealtime), or will begin once the picker's grace is over. */
+    private var awaySince: Long? = null
+    /** Runs before the app locks or goes to the background: finish what needs the open vault. */
+    var onLeaving: (() -> Unit)? = null
     private val pickerExpired = Runnable { if (stopped) wentToBackground() }
 
     fun pickerOpening() {
@@ -59,6 +63,7 @@ class DishusApp : Application() {
     }
 
     private fun wentToBackground() {
+        onLeaving?.invoke()
         backgrounded.value = true
         val minutes = prefs.autoLockMinutes
         if (minutes == 0) lockNow() else handler.postDelayed(lockRunnable, minutes * 60_000L)
@@ -79,7 +84,9 @@ class DishusApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) {
                 stopped = true
-                val left = pickerUntil - android.os.SystemClock.elapsedRealtime()
+                val now = android.os.SystemClock.elapsedRealtime()
+                val left = pickerUntil - now
+                awaySince = maxOf(now, pickerUntil)
                 if (left > 0) handler.postDelayed(pickerExpired, left) else wentToBackground()
             }
 
@@ -88,8 +95,10 @@ class DishusApp : Application() {
                 // back in front: the picker is closed, whatever happened in it
                 pickerUntil = 0L
                 handler.removeCallbacks(pickerExpired)
-                backgrounded.value = false
                 handler.removeCallbacks(lockRunnable)
+                if (lockDue(awaySince, android.os.SystemClock.elapsedRealtime(), prefs.autoLockMinutes)) lockNow()
+                awaySince = null
+                backgrounded.value = false
             }
         })
     }
@@ -119,6 +128,7 @@ class DishusApp : Application() {
 
     fun lockNow() {
         handler.removeCallbacks(lockRunnable)
+        onLeaving?.invoke()
         core.lock()
         _locked.value = true
     }
@@ -131,3 +141,10 @@ class DishusApp : Application() {
 
 /** How long the file picker may stay open before leaving the app counts as leaving it. */
 private const val PICKER_GRACE_MS = 60_000L
+
+/**
+ * Coming back at [now]: was the app away long enough to lock? The lock timer alone isn't enough,
+ * because Android stops timers while the phone sleeps. Times are elapsedRealtime, which doesn't.
+ */
+internal fun lockDue(awaySince: Long?, now: Long, minutes: Int): Boolean =
+    awaySince != null && now - awaySince >= minutes * 60_000L

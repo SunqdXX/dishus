@@ -35,7 +35,7 @@ data class Palette(
     val border: Color,
     val label: Color,
     val secondary: Color,
-    /** Chevrons, disabled text, placeholders' quiet cousin. */
+    /** Chevrons and disabled text only: too dim (2.9:1) for anything that must be read. */
     val tertiary: Color,
     /** Hairline between rows inside a card. */
     val separator: Color,

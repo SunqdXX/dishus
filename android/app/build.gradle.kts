@@ -77,4 +77,5 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.15.0@aar")
     // QR scanning (camera permission is requested only when the user taps "Scan").
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    testImplementation("junit:junit:4.13.2")
 }
