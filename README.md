@@ -58,6 +58,10 @@ accepts phones you paired, and `dishus revoke` cuts one off at any time.
 - **Files (beta):** both ways, saved into Downloads/DiShus. On by default on the PC; one line in
   the settings turns it off.
 - **Screenshots and recordings** of the PC screen, saved on the phone.
+- **SSH terminal:** a terminal on the PC from the phone, through DiShus (no IP needed, works
+  away from home) or to an address you type, and a split view with the PC's screen. Needs an SSH
+  server on the PC and the PC's login. Tested on a real Windows PC and a Xiaomi Redmi (Android 14).
+  See the [SSH terminal](docs/GUIDE.md#ssh-terminal) notes.
 - **Update notifications:** once a day DiShus reads GitHub's release list, sending only its
   version. No telemetry, and you can turn it off.
 
@@ -71,6 +75,7 @@ Details and settings: [Using DiShus](docs/GUIDE.md).
 - On Windows it can't reach the lock screen, Ctrl+Alt+Del or admin (UAC) prompts, and it shows
   no picture on graphics without a video processor (some virtual machines).
 - Tested by us: Linux with Hyprland, the picture on X11, a Windows PC, Samsung Galaxy phones.
+  SSH mode: a real Windows PC and a Xiaomi Redmi (Android 14).
   Reported working by others: KDE Plasma, Intel graphics, CPU-only encoding. Not tried yet:
   GNOME, AMD graphics, other phone brands, two monitors on Windows, files on Windows.
 
@@ -83,6 +88,9 @@ files outside Downloads/DiShus, or keep access after `dishus revoke`. Strangers 
 PC's port but are dropped right after the handshake, before any DiShus message is read. Traffic
 is encrypted end to end, relays included, and the phone keeps its keys in an encrypted vault.
 Nobody outside the project has audited the code yet.
+
+The SSH terminal is the exception to "no more than you can": with the PC's login, the phone gets a
+shell, which can do anything that account can. It is off unless the PC runs an SSH server.
 
 The full threat model and design: [Security](docs/SECURITY.md). Please report vulnerabilities
 privately through a GitHub security advisory.

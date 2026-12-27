@@ -66,6 +66,9 @@ Admission happens in three layers:
 2. **`after_handshake` hook (TLS done, no stream accepted yet).**
    - `dishus/session/1`: the peer's TLS-proven ID must be on the allowlist, must not be expired,
      and the daemon must not be in lockdown.
+   - `dishus/ssh/1`: the same checks as a session (allowlist, expiry, lockdown). Each stream the
+     phone opens is piped to the PC's own SSH server on `127.0.0.1` (`ssh_port`, 22 by default),
+     which still asks for the PC's login. If nothing listens there the stream is reset.
    - `dishus/pair/1`: allowed only while the pairing window is open.
    - Anything else is closed with error code 0 and an empty reason. An outsider can't tell
      "unknown" from "expired" from "lockdown".
@@ -237,6 +240,12 @@ sender that sends more than it announced is cut off and the partial file deleted
   a relay, or set `disable_relays`, if that matters.
 - **Unlocked phone.** Anyone holding an unlocked, connected phone can control the PC until
   auto-lock or revoke. That is inherent to the product.
+- **SSH is a shell.** A paired phone that has the PC's login (typed, or saved with "Remember on
+  this phone") gets a shell as that user: it can do what that account can, which the file and
+  input limits above don't cover. It needs an SSH server running on the PC; with none, the tunnel
+  does nothing. A saved login is encrypted with the Keystore key that also wraps the vault, but
+  unlike the vault it is not tied to the app password: whoever gets past the app's lock screen can
+  open the session.
 - **Seat-wide input.** Input goes to the whole seat via uinput, not to one application.
 - **Unsigned checksums.** Releases are not signed beyond the APK's own signature; see Updates.
 - **No external audit.** Nobody outside the project has reviewed the protocol, the PC side, the

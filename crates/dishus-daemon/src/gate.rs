@@ -19,7 +19,7 @@ use iroh::{
     protocol::IncomingFilterOutcome,
 };
 
-use dishus_proto::{ALPN_PAIR, session_version};
+use dishus_proto::{ALPN_PAIR, ALPN_SSH, session_version};
 
 use crate::state::AppState;
 
@@ -32,9 +32,9 @@ impl fmt::Debug for Gate {
     }
 }
 
-/// Any session version: the same allowlist and the same refusal reasons apply.
+/// Any session version or the SSH tunnel: the same allowlist and refusal reasons apply.
 fn is_session(alpn: &[u8]) -> bool {
-    session_version(alpn).is_some()
+    session_version(alpn).is_some() || alpn == ALPN_SSH
 }
 
 /// Pure decision used by the hook (also unit-tested).

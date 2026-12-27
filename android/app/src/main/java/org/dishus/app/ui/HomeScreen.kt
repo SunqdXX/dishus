@@ -91,7 +91,7 @@ fun ScreenTop(title: String, brand: Boolean = true, actions: @Composable () -> U
 }
 
 @Composable
-fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
+fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit, onSsh: () -> Unit) {
     var pcs by remember { mutableStateOf(runCatching { app.core.pairedPcs() }.getOrDefault(emptyList())) }
     var pairing by remember { mutableStateOf(false) }
     var pairError by remember { mutableStateOf<String?>(null) }
@@ -108,6 +108,7 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
         val pc = pendingForget ?: return
         pendingForget = null
         runCatching { app.core.forgetPc(pc.id); app.persistVault() }
+        app.vault.forgetSshLogin(pc.id)
         pcs = runCatching { app.core.pairedPcs() }.getOrDefault(emptyList())
     }
     LaunchedEffect(pendingForget) {
@@ -149,6 +150,7 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit) {
     LazyColumn(Modifier.fillMaxSize().background(P.bg).safeDrawingPadding().padding(horizontal = 20.dp)) {
         item {
             ScreenTop(if (firstRun) "" else "Your PCs") {
+                TextButton(onClick = onSsh) { Text("SSH", color = P.secondary) }
                 IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Filled.Settings, "Settings", tint = P.secondary) }
                 IconButton(onClick = { app.lockNow() }) { Icon(Icons.Filled.Lock, "Lock the app", tint = P.secondary) }
             }

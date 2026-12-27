@@ -270,11 +270,25 @@ impl Pc {
     }
 
     async fn start_full(capture_open: Duration, stall_after: Option<u64>) -> Self {
-        Self::start_inner(capture_open, stall_after, false, FilesConfig::default()).await
+        Self::start_inner(
+            capture_open,
+            stall_after,
+            false,
+            FilesConfig::default(),
+            dishus_proto::SSH_PORT,
+        )
+        .await
     }
 
     async fn start_slow_audio() -> Self {
-        Self::start_inner(Duration::ZERO, None, true, FilesConfig::default()).await
+        Self::start_inner(
+            Duration::ZERO,
+            None,
+            true,
+            FilesConfig::default(),
+            dishus_proto::SSH_PORT,
+        )
+        .await
     }
 
     /// File send turned off in the PC's config (it's on by default).
@@ -283,7 +297,7 @@ impl Pc {
             enabled: false,
             ..FilesConfig::default()
         };
-        Self::start_inner(Duration::ZERO, None, false, files).await
+        Self::start_inner(Duration::ZERO, None, false, files, dishus_proto::SSH_PORT).await
     }
 
     /// File send turned on, files up to `max_file_mb`.
@@ -292,7 +306,18 @@ impl Pc {
             enabled: true,
             max_file_mb,
         };
-        Self::start_inner(Duration::ZERO, None, false, files).await
+        Self::start_inner(Duration::ZERO, None, false, files, dishus_proto::SSH_PORT).await
+    }
+
+    async fn start_ssh(ssh_port: u16) -> Self {
+        Self::start_inner(
+            Duration::ZERO,
+            None,
+            false,
+            FilesConfig::default(),
+            ssh_port,
+        )
+        .await
     }
 
     async fn start_inner(
@@ -300,12 +325,14 @@ impl Pc {
         stall_after: Option<u64>,
         slow_first_audio: bool,
         files: FilesConfig,
+        ssh_port: u16,
     ) -> Self {
         Self::start_geometry(
             capture_open,
             stall_after,
             slow_first_audio,
             files,
+            ssh_port,
             Geometry::default(),
         )
         .await
@@ -317,6 +344,7 @@ impl Pc {
         stall_after: Option<u64>,
         slow_first_audio: bool,
         files: FilesConfig,
+        ssh_port: u16,
         geometry: Geometry,
     ) -> Self {
         let audio_opens = Arc::new(AtomicU32::new(0));
@@ -326,6 +354,7 @@ impl Pc {
         paths.ensure().unwrap();
         let cfg = Config {
             pc_name: "test-pc".into(),
+            ssh_port,
             files,
             ..Default::default()
         };
@@ -1320,6 +1349,76 @@ async fn a_capture_that_stays_slow_is_restarted_and_numbering_continues() {
     pinger.abort();
 }
 
+/// A local TCP echo server standing in for sshd.
+async fn echo_server() -> u16 {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = s.into_split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    port
+}
+
+async fn ssh_pc(ssh_port: u16) -> (Pc, Client, PairedPc) {
+    let pc = Pc::start_ssh(ssh_port).await;
+    let ph = phone().await;
+    ph.pair(&pc.pairing_link(), "Pixel").await.unwrap();
+    let paired = pc.as_paired();
+    (pc, ph, paired)
+}
+
+async fn roundtrip(port: u16, msg: &[u8]) -> std::io::Result<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    s.write_all(msg).await?;
+    let mut buf = vec![0; msg.len()];
+    timeout(Duration::from_secs(5), s.read_exact(&mut buf)).await??;
+    Ok(buf)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_tunnel_reaches_local_ssh_server() {
+    let (_pc, ph, paired) = ssh_pc(echo_server().await).await;
+    let (port, task) = ph.ssh_tunnel(&paired).await.unwrap();
+    // Two connections over one tunnel, like a reconnecting SSH client.
+    assert_eq!(
+        roundtrip(port, b"SSH-2.0-test\r\n").await.unwrap(),
+        b"SSH-2.0-test\r\n"
+    );
+    assert_eq!(roundtrip(port, b"again").await.unwrap(), b"again");
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_tunnel_refuses_unpaired_phone() {
+    let (pc, _ph, paired) = ssh_pc(echo_server().await).await;
+    let stranger = phone().await;
+    // Refused by the gate: either the connect fails or the first stream does.
+    if let Ok((port, _t)) = stranger.ssh_tunnel(&paired).await {
+        assert!(roundtrip(port, b"x").await.is_err());
+    }
+    assert!(pc.state.device(&stranger.endpoint_id()).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_tunnel_without_ssh_server_closes() {
+    // Bind then drop: a port nobody listens on.
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (_pc, ph, paired) = ssh_pc(dead).await;
+    let (port, _t) = ph.ssh_tunnel(&paired).await.unwrap();
+    assert!(roundtrip(port, b"SSH-2.0-test\r\n").await.is_err());
+}
+
 // ---------- file send (session/3) ----------
 
 use dishus_proto::files::{
@@ -2040,6 +2139,7 @@ async fn switching_monitors_moves_the_pointer_without_reconnecting() {
         None,
         false,
         FilesConfig::default(),
+        dishus_proto::SSH_PORT,
         desk(2, 2),
     )
     .await;
@@ -2089,6 +2189,7 @@ async fn one_of_two_monitors_shared_tells_the_phone_and_stays_relative() {
         None,
         false,
         FilesConfig::default(),
+        dishus_proto::SSH_PORT,
         desk(2, 1),
     )
     .await;

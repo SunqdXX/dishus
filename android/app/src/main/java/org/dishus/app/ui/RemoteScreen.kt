@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
@@ -70,8 +72,17 @@ import org.dishus.app.RemoteController
 import uniffi.dishus_core.StreamQuality
 import uniffi.dishus_core.StreamSettings
 
+/**
+ * [terminal] is the SSH terminal shown with the screen (the split): it takes the keyboard's place,
+ * under the screen in portrait and beside it in landscape, and is given its size. [onShowTerminal]
+ * is set when an SSH session is live but hidden: it adds a button that brings it back.
+ */
 @Composable
-fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
+fun RemoteScreen(
+    app: DishusApp, pcId: String, onExit: () -> Unit,
+    terminal: (@Composable (Modifier) -> Unit)? = null,
+    onShowTerminal: (() -> Unit)? = null,
+) {
     val controller = remember(pcId) { RemoteController(app, pcId) }
     val ui by controller.ui.collectAsState()
     val bg by app.backgrounded.collectAsState()
@@ -121,16 +132,14 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
         }
         onDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
     }
-    val showKeyboard = !landscape || keyboardInLandscape
+    val split = terminal != null
+    val showKeyboard = !split && (!landscape || keyboardInLandscape)
 
-    Column(
-        Modifier.fillMaxSize().background(Color.Black)
-            .then(if (landscape) Modifier else Modifier.safeDrawingPadding()),
-    ) {
-        // ---- PC screen: 60 % in portrait, all of it in landscape unless the keyboard is up ----
-        // Landscape gives the keyboard half the height: at 40 % its seven rows were too flat to hit.
-        val keyboardShare = if (landscape) 0.5f else 0.4f
-        Box(Modifier.fillMaxWidth().weight(if (showKeyboard) 1f - keyboardShare else 1f)) {
+    // ---- PC screen: 60 % in portrait, all of it in landscape unless the keyboard is up ----
+    // Landscape gives the keyboard half the height: at 40 % its seven rows were too flat to hit.
+    val keyboardShare = if (landscape) 0.5f else 0.4f
+    val screenBox: @Composable (Modifier) -> Unit = { boxModifier ->
+        Box(boxModifier) {
             ScreenView(controller, ui.width, ui.height, app.prefs.pointerSpeed, Modifier.fillMaxSize())
             Row(
                 Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.displayCutout).padding(8.dp)
@@ -164,6 +173,15 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
                         Text("${ui.monitor + 1}/${ui.monitors.size}", color = P.label, style = MaterialTheme.typography.labelMedium)
                     }
                 }
+                if (onShowTerminal != null) {
+                    // An SSH session is open: bring its terminal back under the screen.
+                    IconButton(
+                        onClick = onShowTerminal,
+                        modifier = Modifier.semantics { contentDescription = "Show the SSH terminal" },
+                    ) {
+                        Text(">_", color = P.label, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 IconButton(onClick = { sheet = true }) {
                     Icon(Icons.Filled.Settings, "Stream settings", tint = P.label, modifier = Modifier.size(20.dp))
                 }
@@ -189,17 +207,31 @@ fun RemoteScreen(app: DishusApp, pcId: String, onExit: () -> Unit) {
                     t, Modifier.align(Alignment.BottomCenter).padding(bottom = if (landscape) 44.dp else 10.dp),
                 ) { if (t.fromPc) controller.cancelReceive() else controller.cancelSend() }
             }
-            if (landscape) {
+            if (landscape && !split) {
                 KeyboardHandle(keyboardInLandscape, Modifier.align(Alignment.BottomCenter)) { keyboardInLandscape = it }
             }
         }
-        // ---- 40 %: keyboard ----
-        if (showKeyboard) {
-            PcKeyboard(
-                controller, ui.mods, app.prefs.haptics,
-                Modifier.fillMaxWidth().weight(keyboardShare)
-                    .windowInsetsPadding(if (landscape) WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal) else WindowInsets(0)),
-            )
+    }
+    val frame = Modifier.fillMaxSize().background(Color.Black)
+    if (terminal != null && landscape) {
+        // Split, landscape: the screen on the left, the terminal on the right.
+        Row(frame) {
+            screenBox(Modifier.fillMaxHeight().weight(0.6f))
+            terminal(Modifier.fillMaxHeight().weight(0.4f).windowInsetsPadding(WindowInsets.displayCutout).imePadding())
+        }
+    } else {
+        Column(frame.then(if (landscape) Modifier else Modifier.safeDrawingPadding())) {
+            screenBox(Modifier.fillMaxWidth().weight(if (terminal != null) 0.4f else if (showKeyboard) 1f - keyboardShare else 1f))
+            // ---- 40 %: keyboard, or the SSH terminal in its place ----
+            if (terminal != null) {
+                terminal(Modifier.fillMaxWidth().weight(0.6f))
+            } else if (showKeyboard) {
+                PcKeyboard(
+                    controller, ui.mods, app.prefs.haptics,
+                    Modifier.fillMaxWidth().weight(keyboardShare)
+                        .windowInsetsPadding(if (landscape) WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal) else WindowInsets(0)),
+                )
+            }
         }
     }
 
