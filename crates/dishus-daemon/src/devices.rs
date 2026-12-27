@@ -118,8 +118,8 @@ impl DeviceStore {
         Ok(expires_at)
     }
 
-    /// Extend a device to now + days. Works on expired devices too (CLI renew); the session
-    /// path can only reach this for non-expired devices since expired ones can't connect.
+    /// Extend a device to now + days. Works on expired devices too (CLI renew); a phone asking
+    /// from its session is checked first (`AppState::renew_from_session`).
     pub fn renew(&mut self, id: &EndpointId, days: u16, now: u64) -> Result<u64> {
         if !(1..=MAX_EXPIRY_DAYS).contains(&days) {
             bail!("days must be within 1..={MAX_EXPIRY_DAYS}");

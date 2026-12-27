@@ -88,6 +88,7 @@ struct FakeCaptureSession {
     stall_after: Option<u64>,
     /// Empty: one monitor, positions unknown (like X11).
     geometry: Geometry,
+    starts: Arc<Starts>,
 }
 impl CaptureSession for FakeCaptureSession {
     fn monitors(&self) -> Vec<MonitorInfo> {
@@ -106,8 +107,26 @@ impl CaptureSession for FakeCaptureSession {
     }
     fn start_stream(&mut self, _cfg: StreamConfig) -> BoxFut<'_, anyhow::Result<EncodedStream>> {
         let stall = self.stall_after;
-        Box::pin(async move { fake_stream(stall) })
+        let starts = self.starts.clone();
+        Box::pin(async move {
+            if starts.hang.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            let left = starts.fail.load(Ordering::SeqCst);
+            if left > 0 {
+                starts.fail.store(left - 1, Ordering::SeqCst);
+                anyhow::bail!("monitor is off");
+            }
+            fake_stream(stall)
+        })
     }
+}
+
+/// How starting a stream goes wrong: never answers, or fails this many times first.
+#[derive(Default)]
+struct Starts {
+    hang: AtomicBool,
+    fail: AtomicU32,
 }
 
 fn fake_stream(stall_after: Option<u64>) -> anyhow::Result<EncodedStream> {
@@ -170,15 +189,18 @@ struct FakeCapture {
     slow_first_audio: bool,
     audio_opens: Arc<AtomicU32>,
     geometry: Geometry,
+    starts: Arc<Starts>,
 }
 impl CaptureProvider for FakeCapture {
     fn open(&self) -> BoxFuture<anyhow::Result<Box<dyn CaptureSession>>> {
         let (d, stall_after, geometry) = (self.open_delay, self.stall_after, self.geometry.clone());
+        let starts = self.starts.clone();
         Box::pin(async move {
             tokio::time::sleep(d).await;
             Ok(Box::new(FakeCaptureSession {
                 stall_after,
                 geometry,
+                starts,
             }) as Box<dyn CaptureSession>)
         })
     }
@@ -235,6 +257,7 @@ struct Pc {
     router: Router,
     input: RecInput,
     audio_opens: Arc<AtomicU32>,
+    starts: Arc<Starts>,
 }
 
 impl Pc {
@@ -297,6 +320,7 @@ impl Pc {
         geometry: Geometry,
     ) -> Self {
         let audio_opens = Arc::new(AtomicU32::new(0));
+        let starts = Arc::new(Starts::default());
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::under(dir.path());
         paths.ensure().unwrap();
@@ -317,6 +341,7 @@ impl Pc {
                 slow_first_audio,
                 audio_opens: audio_opens.clone(),
                 geometry,
+                starts: starts.clone(),
             }),
             Notifier::disabled(),
         ));
@@ -333,6 +358,7 @@ impl Pc {
             router,
             input,
             audio_opens,
+            starts,
         }
     }
 
@@ -404,6 +430,46 @@ async fn refusal(c: &Client, pc: &PairedPc) -> Option<dishus_core::Refusal> {
                 other => panic!("expected a refusal, got {other:?}"),
             }
         }
+    }
+}
+
+/// A paired device speaking the protocol by hand, to do what the real client never does.
+async fn raw_paired(
+    pc: &Pc,
+    transport: iroh::endpoint::QuicTransportConfig,
+) -> (iroh::Endpoint, iroh::endpoint::Connection) {
+    let raw = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .relay_mode(iroh::RelayMode::Disabled)
+        .transport_config(transport)
+        .bind()
+        .await
+        .unwrap();
+    pc.state
+        .devices
+        .write()
+        .unwrap()
+        .add(&raw.id(), "raw", 1, dishus_daemon::devices::now_unix())
+        .unwrap();
+    let addr = iroh::EndpointAddr::from_parts(
+        pc.router.endpoint().id(),
+        pc.router
+            .endpoint()
+            .bound_sockets()
+            .into_iter()
+            .map(iroh::TransportAddr::Ip),
+    );
+    let conn = raw.connect(addr, ALPN_SESSION).await.unwrap();
+    (raw, conn)
+}
+
+fn raw_hello() -> ClientMsg {
+    ClientMsg::Hello {
+        proto_version: PROTO_VERSION,
+        device_name: "raw".into(),
+        stream: StreamParams::default(),
     }
 }
 
@@ -628,36 +694,9 @@ async fn silent_phone_times_out_and_keys_release() {
     let ph = phone().await;
     ph.pair(&pc.pairing_link(), "p").await.unwrap();
     // Raw connection that never sends heartbeats after pressing a key.
-    let raw = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-        .clear_ip_transports()
-        .bind_addr("127.0.0.1:0")
-        .unwrap()
-        .relay_mode(iroh::RelayMode::Disabled)
-        .bind()
-        .await
-        .unwrap();
-    // pair the raw endpoint too
-    {
-        let mut d = pc.state.devices.write().unwrap();
-        d.add(&raw.id(), "raw", 1, dishus_daemon::devices::now_unix())
-            .unwrap();
-    }
-    let addr = iroh::EndpointAddr::from_parts(
-        pc.router.endpoint().id(),
-        pc.router
-            .endpoint()
-            .bound_sockets()
-            .into_iter()
-            .map(iroh::TransportAddr::Ip),
-    );
-    let conn = raw.connect(addr, ALPN_SESSION).await.unwrap();
+    let (_raw, conn) = raw_paired(&pc, iroh::endpoint::QuicTransportConfig::default()).await;
     let (mut send, _recv) = conn.open_bi().await.unwrap();
-    let hello = ClientMsg::Hello {
-        proto_version: PROTO_VERSION,
-        device_name: "raw".into(),
-        stream: StreamParams::default(),
-    };
-    write_frame(&mut send, &hello, 4096).await.unwrap();
+    write_frame(&mut send, &raw_hello(), 4096).await.unwrap();
     write_frame(
         &mut send,
         &ClientMsg::Key {
@@ -693,6 +732,148 @@ async fn silent_phone_times_out_and_keys_release() {
     timeout(Duration::from_secs(6), conn.closed())
         .await
         .expect("silent session should time out");
+}
+
+/// `dishus kill` must win over anything the phone does. A client that never reads what the PC
+/// sends fills the PC's outgoing queue, and the session used to wait on that queue forever.
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_cuts_a_client_that_stopped_reading() {
+    let pc = Pc::start().await;
+    let tiny = iroh::endpoint::QuicTransportConfig::builder()
+        .stream_receive_window(64u32.into())
+        .build();
+    let (_raw, conn) = raw_paired(&pc, tiny).await;
+    let (mut send, _never_read) = conn.open_bi().await.unwrap();
+    write_frame(&mut send, &raw_hello(), 4096).await.unwrap();
+    let renew = ClientMsg::RenewPairing { days: 1 };
+    for _ in 0..150 {
+        write_frame(&mut send, &renew, 4096).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await; // the queue is full by now
+    assert_eq!(pc.state.kill().unwrap(), 1);
+    timeout(Duration::from_secs(4), conn.closed())
+        .await
+        .expect("kill did not cut the connection");
+}
+
+/// The same with the PC's own capture stuck: stream changes pile up behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn revoke_cuts_a_session_whose_capture_hangs() {
+    let pc = Pc::start().await;
+    pc.starts.hang.store(true, Ordering::SeqCst);
+    let ph = phone().await;
+    ph.pair(&pc.pairing_link(), "p").await.unwrap();
+    let s = connect(&ph, &pc.as_paired()).await.unwrap();
+    for _ in 0..40 {
+        s.send(ClientMsg::SetStream(StreamParams::default()))
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    pc.state.revoke("p").unwrap();
+    assert_eq!(expect_bye(&s).await, ByeReason::Revoked);
+}
+
+/// Killed between the connection and its Hello: nothing is registered yet, so there is
+/// nothing to cut, and the late Hello must not start a session.
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_before_hello_starts_no_session() {
+    let pc = Pc::start().await;
+    let (_raw, conn) = raw_paired(&pc, Default::default()).await;
+    let (mut send, _recv) = conn.open_bi().await.unwrap();
+    // Half a frame: the PC has accepted the stream and waits for the rest.
+    let mut frame = Vec::new();
+    write_frame(&mut frame, &raw_hello(), 4096).await.unwrap();
+    send.write_all(&frame[..2]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(pc.state.kill().unwrap(), 0);
+    send.write_all(&frame[2..]).await.unwrap();
+    let key = ClientMsg::Key {
+        code: 30,
+        down: true,
+    };
+    let _ = write_frame(&mut send, &key, 4096).await;
+    timeout(Duration::from_secs(4), conn.closed())
+        .await
+        .expect("a session started during lockdown");
+    assert!(pc.input.log().is_empty(), "{:?}", pc.input.log());
+}
+
+/// The screen was off when the phone connected: video starts by itself once it is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn video_starts_once_the_screen_is_back() {
+    let pc = Pc::start().await;
+    pc.starts.fail.store(1, Ordering::SeqCst);
+    let ph = phone().await;
+    ph.pair(&pc.pairing_link(), "p").await.unwrap();
+    let s = connect(&ph, &pc.as_paired()).await.unwrap();
+    timeout(Duration::from_secs(8), s.next_video())
+        .await
+        .expect("video never came back")
+        .unwrap();
+}
+
+/// The same phone reconnects (a network switch) while its old session is still being closed:
+/// the old one must not let go of keys the new one holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn replaced_session_leaves_the_new_ones_keys_alone() {
+    let pc = Pc::start().await;
+    let ph = phone().await;
+    ph.pair(&pc.pairing_link(), "p").await.unwrap();
+    // The old session: a client that doesn't read the PC's goodbye, so closing it takes a while.
+    let tiny = iroh::endpoint::QuicTransportConfig::builder()
+        .stream_receive_window(16u32.into())
+        .build();
+    let (_raw, old) = raw_paired(&pc, tiny).await;
+    let (mut send, _recv) = old.open_bi().await.unwrap();
+    write_frame(&mut send, &raw_hello(), 4096).await.unwrap();
+    wait_for(|| pc.state.sessions().len() == 1).await;
+    let s = connect(&ph, &pc.as_paired()).await.unwrap();
+    s.send(ClientMsg::Key {
+        code: 42,
+        down: true,
+    })
+    .unwrap();
+    wait_for(|| pc.input.log().contains(&"key 42 down".to_string())).await;
+    timeout(Duration::from_secs(5), old.closed()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let log = pc.input.log();
+    assert!(!log.contains(&"key 42 up".to_string()), "{log:?}");
+}
+
+/// An expired pairing can't renew itself in the moments before the session notices.
+#[tokio::test(flavor = "multi_thread")]
+async fn expired_session_cannot_renew_itself() {
+    let pc = Pc::start().await;
+    let ph = phone().await;
+    ph.pair(&pc.pairing_link(), "p").await.unwrap();
+    let s = connect(&ph, &pc.as_paired()).await.unwrap();
+    let expired = {
+        let mut d = pc.state.devices.write().unwrap();
+        d.renew(&ph.endpoint_id(), 1, 0).unwrap()
+    };
+    s.send(ClientMsg::RenewPairing { days: 30 }).unwrap();
+    s.send(ClientMsg::MouseMove { dx: 1, dy: 1 }).unwrap();
+    wait_for(|| pc.input.log().iter().any(|l| l == "move 1 1")).await;
+    let now = pc.state.device(&ph.endpoint_id()).unwrap().expires_at;
+    assert_eq!(now, expired, "renewed after expiry");
+}
+
+/// devices.toml can't be written (disk full, read-only): a revoke still cuts the phone off
+/// and says it failed, and a pairing that wasn't stored isn't allowed in.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_save_still_cuts_and_never_lets_in() {
+    let pc = Pc::start().await;
+    let ph = phone().await;
+    ph.pair(&pc.pairing_link(), "p").await.unwrap();
+    let s = connect(&ph, &pc.as_paired()).await.unwrap();
+    let file = pc.state.paths.devices_file();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+    assert!(pc.state.revoke("p").is_err(), "the failure is reported");
+    assert_eq!(expect_bye(&s).await, ByeReason::Revoked);
+    let other = phone().await;
+    assert!(other.pair(&pc.pairing_link(), "o").await.is_err());
+    assert!(pc.state.device(&other.endpoint_id()).is_none());
 }
 
 /// The PC sends nothing until screen capture is open (up to 15 s on a slow portal); the phone

@@ -95,6 +95,9 @@ const FRAME_DEADLINE: Duration = Duration::from_millis(2000);
 /// Safety cap on frames queued at once, whatever their size.
 const MAX_QUEUED_FRAMES: usize = 120;
 
+/// How often to try again when the video can't start (screen off, PC locked).
+const VIDEO_RETRY: Duration = Duration::from_secs(5);
+
 enum VideoCmd {
     Keyframe,
     SetStream(StreamParams),
@@ -110,11 +113,11 @@ struct SessionGuard {
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        self.state.end_session_input();
-        self.state.unregister_session(self.id);
-        self.state
-            .notifier
-            .notify("DiShus: phone disconnected", &self.name);
+        if self.state.end_session(self.id) {
+            self.state
+                .notifier
+                .notify("DiShus: phone disconnected", &self.name);
+        }
     }
 }
 
@@ -179,7 +182,14 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
     // Use the name stored at pairing time, not whatever this connection claims.
     let name = device.name.clone();
     let (sid, mut cancel) = state.register_session(peer, name.clone(), path_summary(&conn));
-    let _guard = SessionGuard {
+    // Again, now that `kill` and `revoke` can see this session: one that ran while we waited for
+    // the Hello found nothing to cut.
+    if !state.is_session_allowed(&peer) {
+        state.end_session(sid);
+        conn.close(state.refusal_code(&peer).into(), b"");
+        bail!("peer no longer allowed");
+    }
+    let guard = SessionGuard {
         state: state.clone(),
         id: sid,
         name: name.clone(),
@@ -307,7 +317,15 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
                 };
                 last_rx = tokio::time::Instant::now();
                 held_released = false;
-                match handle_msg(&state, &peer, v2, msg, &out_tx, &vid_tx, &mut audio).await {
+                // A full queue (a phone that stopped reading, a stuck capture) can hold this up
+                // for good, so ending the session must not depend on it finishing.
+                let handled = tokio::select! {
+                    r = handle_msg(&state, &peer, v2, msg, &out_tx, &vid_tx, &mut audio) => r,
+                    _ = cancel.changed() => break cancel.borrow().unwrap_or(ByeReason::Normal),
+                    _ = conn.closed() => break ByeReason::Normal,
+                    _ = tokio::time::sleep(idle) => break ByeReason::Timeout,
+                };
+                match handled {
                     Ok(true) => {}
                     Ok(false) => break ByeReason::Normal,
                     Err(e) => {
@@ -345,7 +363,7 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
     reader.abort();
     tracing::info!("{name}: session ended ({reason:?})");
     // Release input (and undo lock keys) *before* anything that can block.
-    state.end_session_input();
+    drop(guard);
     if let Some(v) = video {
         v.abort();
     }
@@ -355,9 +373,12 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
         outgoing.abort();
     }
     drop(audio);
-    let _ = out_tx.send(ServerMsg::Bye { reason }).await;
-    drop(out_tx);
-    let _ = timeout(Duration::from_millis(1500), writer).await;
+    let _ = timeout(Duration::from_millis(1500), async {
+        let _ = out_tx.send(ServerMsg::Bye { reason }).await;
+        drop(out_tx);
+        let _ = writer.await;
+    })
+    .await;
     conn.close(0u32.into(), b"bye");
     Ok(())
 }
@@ -408,7 +429,7 @@ async fn handle_msg(
         ClientMsg::SetStream(p) => {
             let _ = vid.send(VideoCmd::SetStream(p)).await;
         }
-        ClientMsg::RenewPairing { days } => match state.renew(peer, days) {
+        ClientMsg::RenewPairing { days } => match state.renew_from_session(peer, days) {
             Ok(expires_at) => {
                 tracing::info!("pairing renewed from session for {days} days");
                 let _ = out.send(ServerMsg::Renewed { expires_at }).await;
@@ -803,6 +824,7 @@ async fn video_task(
     let _pointer = PointerGuard(state.clone());
     let mut pointer_on: Option<u8> = None;
     let mut told_missing = false;
+    let mut told_down = false;
     'restart: loop {
         let monitors = capture.monitors();
         if monitors.is_empty() {
@@ -831,27 +853,35 @@ async fn video_task(
         let mut stream: EncodedStream = match capture.start_stream(cfg).await {
             Ok(s) => s,
             Err(e) => {
-                tracing::error!("starting video stream: {e:#}");
-                let _ = out
-                    .send(ServerMsg::Notice {
-                        kind: NoticeKind::CaptureUnavailable,
-                        message: truncate(&format!("{e:#}")),
-                    })
-                    .await;
-                // wait for the phone to ask for something else
+                if !told_down {
+                    told_down = true;
+                    tracing::error!("starting video stream: {e:#}");
+                    let _ = out
+                        .send(ServerMsg::Notice {
+                            kind: NoticeKind::CaptureUnavailable,
+                            message: truncate(&format!("{e:#}")),
+                        })
+                        .await;
+                }
+                // The screen may only be off or locked: try again soon, or at once if the phone
+                // asks for something else.
+                let retry = tokio::time::Instant::now() + VIDEO_RETRY;
                 loop {
-                    match cmds.recv().await {
-                        None => return,
-                        Some(VideoCmd::SetStream(p)) => {
+                    match tokio::time::timeout_at(retry, cmds.recv()).await {
+                        Err(_) => continue 'restart,
+                        Ok(None) => return,
+                        Ok(Some(VideoCmd::SetStream(p))) => {
                             params = p;
                             ladder = None;
+                            told_down = false;
                             continue 'restart;
                         }
-                        Some(VideoCmd::Keyframe) => {}
+                        Ok(Some(VideoCmd::Keyframe)) => {}
                     }
                 }
             }
         };
+        told_down = false;
         let geometry = capture.geometry();
         let pointer = geometry.pointer(monitors.len(), usize::from(params.monitor));
         if pointer.is_some() && pointer_on != Some(params.monitor) {

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use iroh::EndpointId;
 use tokio::sync::watch;
 use zeroize::Zeroizing;
@@ -178,16 +178,8 @@ impl AppState {
             }
         }
         let now = now_unix();
-        let res = {
-            let mut d = self.devices.write().expect("devices lock");
-            d.add(peer, &req.device_name, self.config.expiry_days, now)
-                .and_then(|exp| {
-                    if self.persist {
-                        d.save(&self.paths)?;
-                    }
-                    Ok(exp)
-                })
-        };
+        let res =
+            self.change_devices(|d| d.add(peer, &req.device_name, self.config.expiry_days, now));
         match res {
             Ok(expires_at) => {
                 tracing::info!("paired {} ({})", req.device_name, peer.fmt_short());
@@ -209,13 +201,34 @@ impl AppState {
 
     // ---- device management ----
 
-    pub fn renew(&self, id: &EndpointId, days: u16) -> Result<u64> {
+    /// Change the device list and store it. If it can't be stored the change is undone, so
+    /// nobody is let in by a list that is not on disk.
+    fn change_devices<T>(&self, change: impl FnOnce(&mut DeviceStore) -> Result<T>) -> Result<T> {
         let mut d = self.devices.write().expect("devices lock");
-        let exp = d.renew(id, days, now_unix())?;
-        if self.persist {
-            d.save(&self.paths)?;
+        let before = d.clone();
+        let res = change(&mut d).and_then(|v| {
+            if self.persist {
+                d.save(&self.paths)?;
+            }
+            Ok(v)
+        });
+        if res.is_err() {
+            *d = before;
         }
-        Ok(exp)
+        res
+    }
+
+    pub fn renew(&self, id: &EndpointId, days: u16) -> Result<u64> {
+        self.change_devices(|d| d.renew(id, days, now_unix()))
+    }
+
+    /// Asked for by the phone itself. An expired pairing (its session may last a few seconds
+    /// longer) can only be renewed at the PC.
+    pub fn renew_from_session(&self, id: &EndpointId, days: u16) -> Result<u64> {
+        if !self.is_session_allowed(id) {
+            anyhow::bail!("this pairing has expired; renew it at the PC");
+        }
+        self.renew(id, days)
     }
 
     pub fn renew_selector(&self, selector: &str, days: u16) -> Result<(Device, u64)> {
@@ -232,17 +245,21 @@ impl AppState {
     }
 
     pub fn revoke(&self, selector: &str) -> Result<Device> {
-        let dev = {
+        let (dev, saved) = {
             let mut d = self.devices.write().expect("devices lock");
             let dev = d.revoke(selector)?;
-            if self.persist {
-                d.save(&self.paths)?;
-            }
-            dev
+            let saved = if self.persist {
+                d.save(&self.paths)
+            } else {
+                Ok(())
+            };
+            (dev, saved)
         };
+        // Cut the phone off first: a full disk must not keep it connected.
         if let Some(id) = dev.endpoint_id() {
             self.end_sessions_of(&id, ByeReason::Revoked);
         }
+        saved.with_context(|| format!("{} is cut off only until DiShus restarts", dev.name))?;
         self.notifier.notify("DiShus: device revoked", &dev.name);
         Ok(dev)
     }
@@ -293,35 +310,36 @@ impl AppState {
     ) -> (u64, watch::Receiver<Option<ByeReason>>) {
         let id = self.next_session_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = watch::channel(None);
-        let old = self
-            .session
-            .lock()
-            .expect("session lock")
-            .replace(ActiveSession {
-                id,
-                peer,
-                name,
-                since: now_unix(),
-                path,
-                cancel: tx,
-                files_out: None,
-            });
+        let mut s = self.session.lock().expect("session lock");
+        let old = s.replace(ActiveSession {
+            id,
+            peer,
+            name,
+            since: now_unix(),
+            path,
+            cancel: tx,
+            files_out: None,
+        });
         if let Some(old) = old {
             tracing::info!("session from {} replaced", old.name);
             let _ = old.cancel.send(Some(ByeReason::Replaced));
         }
+        // Start with nothing held: a replaced session no longer touches the input.
+        self.end_session_input();
         (id, rx)
     }
 
-    /// Unregister if still the active session. Returns true if it was.
-    pub fn unregister_session(&self, id: u64) -> bool {
+    /// Session `id` is over: release its input and unregister it, unless a newer session has
+    /// taken its place. True if it was still the active one (not killed, revoked or replaced).
+    pub fn end_session(&self, id: u64) -> bool {
         let mut s = self.session.lock().expect("session lock");
-        if s.as_ref().is_some_and(|a| a.id == id) {
-            *s = None;
-            true
-        } else {
-            false
+        let active = s.as_ref().map(|a| a.id);
+        if active.is_some_and(|a| a != id) {
+            return false;
         }
+        self.end_session_input();
+        *s = None;
+        active.is_some()
     }
 
     pub fn set_session_path(&self, id: u64, path: String) {
