@@ -80,7 +80,7 @@ dependencies {
     // SSH client for the terminal mode.
     implementation("com.github.mwiede:jsch:0.2.20")
     // JSch needs Bouncy Castle for ed25519/ed448 on Android (no JDK EdDSA there).
-    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     // QR scanning (camera permission is requested only when the user taps "Scan").
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     testImplementation("junit:junit:4.13.2")

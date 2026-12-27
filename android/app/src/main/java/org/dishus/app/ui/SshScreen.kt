@@ -29,6 +29,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -50,17 +52,20 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.dishus.app.DishusApp
 import org.dishus.app.R
-
-// shortcut: host keys are accepted without checking (StrictHostKeyChecking=no); through DiShus the
-// tunnel already proves the PC's identity, but a typed address does not: pin keys before using
-// that over untrusted networks.
+import org.dishus.app.data.HostKeyQuestion
+import org.dishus.app.data.checkedSession
+import uniffi.dishus_core.SshTunnel
 
 private const val TAG = "DishusSsh"
 
@@ -112,7 +117,8 @@ fun SshScreen(app: DishusApp, link: SshLink, onSplit: (() -> Unit)?, onExit: () 
         mutableStateOf(prefs.sshPc.takeIf { id -> pcs.any { it.id == id } } ?: if (prefs.sshTarget.first.isBlank()) pcs.firstOrNull()?.id ?: "" else "")
     }
     val pc = pcs.firstOrNull { it.id == pcId }
-    var keepLogin by rememberSaveable { mutableStateOf(true) }
+    var keepLogin by rememberSaveable { mutableStateOf(false) }
+    var question by remember { mutableStateOf<Pair<HostKeyQuestion, CompletableDeferred<Boolean>>?>(null) }
     val saved = remember { prefs.sshTarget }
     var host by rememberSaveable { mutableStateOf(saved.first) }
     var user by rememberSaveable { mutableStateOf(saved.second) }
@@ -122,14 +128,16 @@ fun SshScreen(app: DishusApp, link: SshLink, onSplit: (() -> Unit)?, onExit: () 
     var status by remember { mutableStateOf("") }
     // A PC's saved login fills the form when it is picked.
     LaunchedEffect(pcId) {
-        if (pcId.isEmpty()) { user = saved.second; pass = "" }
-        else app.vault.sshLogin(pcId)?.let { (u, p) -> user = u; pass = p } ?: run { user = ""; pass = "" }
+        val login = if (pcId.isEmpty()) null else app.vault.sshLogin(pcId)
+        user = login?.first ?: if (pcId.isEmpty()) saved.second else ""
+        pass = login?.second ?: ""
+        keepLogin = login != null
     }
     val scope = rememberCoroutineScope()
 
-    // The session outlives this screen (the split and the PC screen share it); only a half-open
-    // tunnel, from a connection that never got a shell, is cleaned up here.
-    DisposableEffect(Unit) { onDispose { if (!link.live) link.close() } }
+    // The session outlives this screen (the split and the PC screen share it). An open question
+    // does not: leaving is a no.
+    DisposableEffect(Unit) { onDispose { question?.second?.complete(false) } }
     // A stray Back must not drop a live session: ask first. Without one, Back leaves.
     BackHandler { if (link.live) confirmExit = true else onExit() }
     if (confirmExit) {
@@ -147,34 +155,62 @@ fun SshScreen(app: DishusApp, link: SshLink, onSplit: (() -> Unit)?, onExit: () 
         prefs.sshPc = via?.id ?: ""
         if (via == null) prefs.sshTarget = Triple(host.trim(), user, port)
         scope.launch(Dispatchers.IO) {
-            runCatching {
-                // Through DiShus: the core gives a local port tunnelled to the PC's SSH server.
-                val (h, p) = if (via != null) {
-                    val t = app.core.sshTunnel(via.id)
-                    withContext(Dispatchers.Main) { link.tunnel = t }
-                    "127.0.0.1" to t.port().toInt()
-                } else host.trim() to (port.toIntOrNull() ?: 22)
-                val s = JSch().getSession(user, h, p)
+            var tunnel: SshTunnel? = null
+            var session: Session? = null
+            try {
+                // Through DiShus: the core gives a local port tunnelled to the PC's SSH server, and
+                // the tunnel has already proven which PC that is.
+                val s = if (via != null) {
+                    val t = app.core.sshTunnel(via.id).also { tunnel = it }
+                    JSch().getSession(user, "127.0.0.1", t.port().toInt()).apply { setConfig("StrictHostKeyChecking", "no") }
+                } else {
+                    checkedSession(File(app.noBackupFilesDir, "ssh_known_hosts"), user, host.trim(), port.toIntOrNull() ?: 22) { q ->
+                        val answer = CompletableDeferred<Boolean>()
+                        runBlocking {
+                            withContext(Dispatchers.Main) { question = q to answer }
+                            answer.await()
+                        }
+                    }
+                }
+                session = s
                 s.setPassword(pass)
-                s.setConfig("StrictHostKeyChecking", "no")
                 s.connect(15_000)
                 if (via != null) {
                     if (keepLogin) app.vault.saveSshLogin(via.id, user, pass) else app.vault.forgetSshLogin(via.id)
                 }
                 withContext(Dispatchers.Main) {
                     status = ""
+                    link.tunnel = tunnel
                     link.pcId = via?.id ?: ""
                     link.label = "$user@${via?.name ?: host.trim()}" + if (via == null && port != "22") ":$port" else ""
                     // Logged in: the shell runs in Termux's emulator (colours, cursor, full-screen apps).
                     link.term = TerminalSession(ChannelTransport(s) { }, 2000, NoopSessionClient)
                 }
-            }.onFailure { e ->
-                withContext(Dispatchers.Main) {
-                    status = friendlyError(e, via?.name ?: host.trim(), port, viaDishus = via != null)
-                    link.close()
-                }
+            } catch (e: Throwable) {
+                // Also when the app locked or the screen was left meanwhile: nothing stays connected.
+                session?.disconnect()
+                runCatching { tunnel?.stop(); tunnel?.close() }
+                if (e is CancellationException) throw e
+                withContext(Dispatchers.Main) { status = friendlyError(e, via?.name ?: host.trim(), port, viaDishus = via != null) }
             }
         }
+    }
+    question?.let { (q, answer) ->
+        fun reply(yes: Boolean) { question = null; answer.complete(yes) }
+        AlertDialog(
+            onDismissRequest = { reply(false) },
+            title = { Text(if (q.changed) "This computer's key changed" else "Is this your computer?") },
+            text = {
+                Text(
+                    (if (q.changed) "${q.host} is not showing the key you confirmed before. Expected if you reinstalled it. " +
+                        "If not, someone may be in between: don't connect."
+                    else "First time connecting to ${q.host}. Its key should match what this prints on that computer:\n" +
+                        "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub") + "\n\n${q.fingerprint}",
+                )
+            },
+            confirmButton = { TextButton(onClick = { reply(true) }) { Text(if (q.changed) "Trust the new key" else "Yes, connect") } },
+            dismissButton = { TextButton(onClick = { reply(false) }) { Text("Cancel") } },
+        )
     }
 
     val connecting = status == "connecting…"
@@ -201,7 +237,7 @@ fun SshScreen(app: DishusApp, link: SshLink, onSplit: (() -> Unit)?, onExit: () 
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { link.close(); onExit() }) { Text("←", fontSize = 22.sp, color = MaterialTheme.colorScheme.onBackground) }
+                TextButton(onClick = { link.close(); onExit() }) { Text("←", Modifier.semantics { contentDescription = "Back" }, fontSize = 22.sp, color = MaterialTheme.colorScheme.onBackground) }
                 Text("SSH", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             }
             // Live preview of the command being built.
@@ -333,10 +369,10 @@ internal fun friendlyError(e: Throwable, host: String, port: String, viaDishus: 
         viaDishus && m == "Expired" -> "The pairing with $host expired. Run `dishus renew` on it or pair again."
         viaDishus && (m.contains("reaching the PC") || m.contains("could not reach")) ->
             "Can't reach $host through DiShus. Is it on and is DiShus running there (and up to date)?"
-        // The tunnel works but the PC closed the stream: nothing listens on its SSH port.
-        viaDishus && listOf("End of IO Stream", "foreign host", "reset", "Broken pipe", "Connection closed")
-            .any { m.contains(it, true) } -> "$host answered, but its SSH server is off. Windows: run the DiShus installer again and " +
-            "answer y to SSH. Linux: enable sshd (install.sh shows how)."
+        viaDishus && m == "SshOff" -> "SSH is turned off on $host, as it is by default. To allow it, add these lines to " +
+            "DiShus's config.toml there and restart DiShus:\n\n[ssh]\nenabled = true"
+        viaDishus && m == "SshNoServer" -> "$host allows SSH, but no SSH server is running on it. Start one there (the DiShus guide says how)."
+        m.contains("HostKey", true) -> "Not connected: the key of $host was not confirmed."
         chain.any { it is java.net.UnknownHostException } -> "Can't find \"$host\". Check the address."
         chain.any { it is java.net.ConnectException } ->
             "$host is reachable but nothing answers on port ${port.ifBlank { "22" }}. Is the SSH server on?"
@@ -421,7 +457,7 @@ internal fun TermuxTerminal(
             if (split && onFull != null) HeaderAction("FULL") { onFull() }
             if (split && onHide != null) HeaderAction("HIDE") { onHide() }
             TextButton(onClick = onClose, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Text("✕", color = Color(0xFF8A949E))
+                Text("✕", Modifier.semantics { contentDescription = "Close SSH" }, color = Color(0xFF8A949E))
             }
         }
         AndroidView(

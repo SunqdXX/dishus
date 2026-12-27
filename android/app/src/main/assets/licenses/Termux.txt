@@ -1,0 +1,10 @@
+The terminal (com.termux.terminal, com.termux.view) comes from the terminal-emulator and
+terminal-view libraries of the Termux app, https://github.com/termux/termux-app, a fork of
+Terminal Emulator for Android, https://github.com/jackpal/Android-Terminal-Emulator.
+
+Changed for DiShus: no local process and no native code, a session talks to an SSH channel
+instead; parts that are not used here are left out.
+
+Licensed under the Apache License, Version 2.0. You may obtain a copy at
+http://www.apache.org/licenses/LICENSE-2.0. Distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied.

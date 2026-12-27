@@ -28,8 +28,8 @@ class SshOutputTest {
     }
 
     @Test fun friendlyErrorsViaDishus() {
-        val off = friendlyError(com.jcraft.jsch.JSchException("Session.connect: java.io.IOException: End of IO Stream Read"), "LS", "22", viaDishus = true)
-        assertTrue(off, off.contains("SSH server is off"))
+        assertTrue(friendlyError(RuntimeException("SshOff"), "LS", "22", viaDishus = true).contains("enabled = true"))
+        assertTrue(friendlyError(RuntimeException("SshNoServer"), "LS", "22", viaDishus = true).contains("no SSH server is running"))
         assertTrue(friendlyError(RuntimeException("Lockdown"), "LS", "22", viaDishus = true).contains("dishus unlock"))
         assertTrue(friendlyError(RuntimeException("timed out reaching the PC"), "LS", "22", viaDishus = true).startsWith("Can't reach LS"))
         assertEquals("Wrong username or password.", friendlyError(com.jcraft.jsch.JSchException("Auth fail"), "LS", "22", viaDishus = true))
