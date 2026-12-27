@@ -9,6 +9,11 @@ Set-Location $root
 $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 $ver = $ver -replace '\.0$', ''  # release names are 0.31, 0.69, 1.31... (crate version 0.31.0)
 
+# No home folder names in the binaries (see android/build-rust.sh). This variable replaces the
+# flags in .cargo/config.toml, so crt-static is repeated; 0x1f separates flags in it.
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    '-Ctarget-feature=+crt-static', "--remap-path-prefix=$env:USERPROFILE=C:\build"
+) -join [char]0x1f
 cargo build --release --locked -p dishus-daemon
 if ($LASTEXITCODE -ne 0) { throw 'building dishus-daemon failed' }
 $env:DISHUS_EMBED_DAEMON = Join-Path $root 'target\release\dishus-daemon.exe'
@@ -16,7 +21,7 @@ try {
     cargo build --release --locked -p dishus-cli
     if ($LASTEXITCODE -ne 0) { throw 'building dishus-cli failed' }
 } finally {
-    Remove-Item Env:DISHUS_EMBED_DAEMON
+    Remove-Item Env:DISHUS_EMBED_DAEMON, Env:CARGO_ENCODED_RUSTFLAGS
 }
 
 $dist = Join-Path $root 'dist'
