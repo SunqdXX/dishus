@@ -39,7 +39,8 @@ files from the phone, set `enabled = false` under `[files]` (see [Settings](#set
 Quick settings → **Capture**. Screenshot saves a PNG of the PC screen at the stream's size.
 Record saves an MP4 of the stream as it arrives: the picture isn't re-encoded, and the PC's sound
 is converted to AAC on the phone. The phone's buttons are never in the picture. Files stay in the
-app until you tap **Save to gallery**. If the picture size changes while recording, the recording
+app until you tap **Save to gallery**, right after the capture or later under **Capture → Not in the
+gallery yet**. Saving moves them out of the app. If the picture size changes while recording, the recording
 goes on in a new file.
 
 Tested on one phone (Galaxy Z Fold7). Not measured: how well sound and picture stay in sync in a

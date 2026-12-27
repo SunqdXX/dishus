@@ -189,7 +189,8 @@ sender that sends more than it announced is cut off and the partial file deleted
   that requires `BIOMETRIC_STRONG` authentication per use and is invalidated when enrolments change.
 - **Auto-lock.**
   - The app re-locks after N minutes in the background (default 5; 0 = immediately). Locking drops
-    the unlocked keys from the Rust core.
+    the unlocked keys from the Rust core. Android stops timers while the phone sleeps, so the time
+    away is checked again when the app comes back.
   - The session is closed as soon as the app goes to the background.
 - **Screen and storage protection.**
   - `FLAG_SECURE`: no screenshots, screen recording or recents thumbnail. This is on by default.
@@ -204,8 +205,9 @@ sender that sends more than it announced is cut off and the partial file deleted
 ## Supply chain
 
 - CI runs `cargo audit` and `cargo deny check` (advisories, licences, sources, bans).
-- One advisory is ignored with a recorded reason: RUSTSEC-2024-0436, `paste` unmaintained. It is
-  build-time only, via iroh's dependencies.
+- Three advisories are ignored, each with its reason in `deny.toml`. All three say "unmaintained",
+  none is a known vulnerability: `paste` and `basic-toml` run only at build time, `chrono` is
+  Windows only and its date code isn't used.
 - The lockfile is committed.
 
 ## Updates

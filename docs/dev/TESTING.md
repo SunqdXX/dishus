@@ -39,8 +39,8 @@ Tick each box. Write the measured numbers next to them. If anything fails, note 
       monitor(s). **Tick "Allow a restore token".**
 - [ ] **QR + link:** after the picker, the CLI prints a QR + link and a 60 s countdown.
 - [ ] **Scan:** scan in the app → the CLI prints the new phone; a desktop notification appears.
-      The app lists the PC with "expires in 30 d".
-- [ ] **`dishus list`:** shows the phone, `30d`. Its id matches *Settings → This phone's id*.
+      The app lists the PC with "expires in 180 d".
+- [ ] **`dishus list`:** shows the phone, `180d`. Its id matches *Settings → This phone*.
 - [ ] **TTL:** run `dishus pair --skip-capture-setup`, wait > 60 s, then scan → refused.
 - [ ] **Single use:** run `dishus pair` again and scan the *same* QR with a second app install, or
       paste the link twice → the second use is refused.
@@ -57,7 +57,7 @@ Tick each box. Write the measured numbers next to them. If anything fails, note 
 - [ ] **Keyboard:** typing in a terminal gives the expected characters (PC layout applies).
   - [ ] Holding a key auto-repeats.
   - [ ] Shift tap → next letter uppercase, then Shift releases.
-  - [ ] Shift long-press → locked (green) for several letters; tap again unlocks.
+  - [ ] Shift long-press → locked (white) for several letters; tap again unlocks.
   - [ ] Ctrl+C in a terminal works.
   - [ ] Super+Enter (or your terminal bind) opens a terminal.
   - [ ] Alt+Tab-style binds work.
@@ -74,8 +74,8 @@ Tick each box. Write the measured numbers next to them. If anything fails, note 
 - [ ] **Monitors** (dual monitor only): switch monitor in quick settings without any dialog.
 - [ ] **Quality settings:**
   - [ ] Resolution 720p → the picture gets softer and the bitrate drops.
-  - [ ] FPS 30 / 60 / Adaptive → the fps in the gear sheet follows.
-  - [ ] Adaptive climbs to 60 on a good link.
+  - [ ] Frame rate 30 / 60 / Auto → the fps in the gear sheet follows.
+  - [ ] Auto climbs to 60 on a good link.
 - [ ] **Memory during a session:** `ps -o rss,cmd -C dishus-daemon` → daemon ____ MB, worker
       ____ MB.
 - [ ] **Memory after disconnect:** the worker process is gone.
@@ -127,16 +127,14 @@ systemctl --user start dishus
 ```
 
 - [ ] `dishus list` shows the phone as `EXPIRED`.
-- [ ] The app cannot connect. Because you only changed the PC's copy, the phone still thinks the
-      pairing is valid. It shows "Can't reach PC" and keeps retrying with backoff: the PC drops it
-      silently, exactly like a stranger. The message "The pairing with this PC has expired" only
-      appears when the phone's own expiry date has passed, as it does once the real expiry has passed.
-- [ ] **Silent drop:** with `DISHUS_LOG=debug`, the journal shows the rejection at the gate and
+- [ ] The app cannot connect. It shows "The pairing with this PC has expired" and stops trying:
+      the PC tells an expired phone why (a stranger or a revoked phone is told nothing).
+- [ ] **Refused at the gate:** with `DISHUS_LOG=debug`, the journal shows the rejection at the gate and
       nothing from the session handler or the parser.
-- [ ] **Renew:** `dishus renew <phone> --days 7` → the app connects again on its next retry
-      (≤ 15 s). `dishus list` shows `7d`.
+- [ ] **Renew:** `dishus renew <phone> --days 7` → the app connects again when you tap the PC.
+      `dishus list` shows `7d`.
 - [ ] **Renew from the phone:** in quick settings → *Renew 6 months* → notice "Pairing renewed".
-      `dishus list` shows `60d`; the app's PC list shows "expires in 60 d".
+      `dishus list` shows `180d`.
 - [ ] **Expiry mid-session:** set the expiry ~1 minute ahead, restart, connect, and wait. Within
       15 s after expiry the session ends and keys are released.
 

@@ -50,7 +50,7 @@ accepts phones you paired, and `dishus revoke` cuts one off at any time.
 
 ## What it does
 
-- **Screen and input:** the top half of the phone is a touchpad, the bottom half a full PC
+- **Screen and input:** the top of the phone is a touchpad, the bottom a full PC
   keyboard with Ctrl, Alt, Super and the function keys. Turn the phone sideways for a
   full-screen picture.
 - **Several monitors:** switch between them from the phone. The pointer stays on the one you see.
