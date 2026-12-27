@@ -3,7 +3,7 @@
 #   dishus-<ver>-linux-x86_64.tar.gz   PC daemon + CLI + installer
 #   DiShus-<ver>.apk                   Android app, signed with the release key
 #   SHA256SUMS
-# Needs: the Android toolchain (see README "Building from source") and
+# Needs: the Android toolchain (see docs/BUILDING.md) and
 # DISHUS_KEYSTORE_PROPERTIES pointing at the release signing key (kept outside the repo).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +15,9 @@ ver=${ver%.0} # release names are 0.31, 0.69, 1.31... (crate version 0.31.0)
 dist="$root/dist"; rm -rf "$dist"; mkdir -p "$dist"
 
 # --- PC ---
-cargo build --release --locked -p dishus-daemon -p dishus-cli
+# No home folder names in the binaries (see android/build-rust.sh).
+RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build" \
+    cargo build --release --locked -p dishus-daemon -p dishus-cli
 pc="dishus-$ver-linux-x86_64"; stage="$dist/$pc"
 mkdir -p "$stage/bin"
 install -m755 target/release/dishus-daemon target/release/dishus "$stage/bin/"
