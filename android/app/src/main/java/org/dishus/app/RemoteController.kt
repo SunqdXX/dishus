@@ -40,6 +40,9 @@ import kotlinx.coroutines.asCoroutineDispatcher
 
 enum class ModState { OFF, STICKY, LOCKED }
 
+/** Captures being copied to the gallery: not offered again meanwhile, also not by a new session. */
+private val saving = java.util.concurrent.ConcurrentHashMap.newKeySet<java.io.File>()
+
 /** Recording stops below this much free space (and doesn't start below twice that). */
 private const val MIN_FREE_RECORDING = 300L shl 20
 private const val EXPIRED_MSG = "The pairing with this PC has expired. Run `dishus renew` on the PC, or pair again."
@@ -646,7 +649,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
     /** Finished screenshots and recordings still in the app (their notice was dismissed). */
     fun captures(): List<java.io.File> = if (recorder != null || finishing) emptyList() else
         listOf(android.os.Environment.DIRECTORY_PICTURES, android.os.Environment.DIRECTORY_MOVIES)
-            .flatMap { captureDir(it).listFiles().orEmpty().toList() }.sortedBy { it.lastModified() }
+            .flatMap { captureDir(it).listFiles().orEmpty().toList() }.filter { it !in saving }.sortedBy { it.lastModified() }
 
     fun showCaptures(files: List<java.io.File>) {
         val n = if (files.size == 1) "1 capture is" else "${files.size} captures are"
@@ -654,7 +657,9 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
     }
 
     /** Moves captures into the phone's gallery (Pictures/DiShus, Movies/DiShus). */
-    fun saveToGallery(files: List<java.io.File>) {
+    fun saveToGallery(captures: List<java.io.File>) {
+        val files = captures.filter { saving.add(it) }
+        if (files.isEmpty()) return
         scope.launch(Dispatchers.IO) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 showNotice("Saving to the gallery needs Android 10 or newer. The files stay in the app's folder."); return@launch
@@ -687,7 +692,7 @@ class RemoteController(private val app: DishusApp, private val pcId: String) {
             } catch (e: Exception) {
                 showNotice("Not saved to the gallery: " + (if (PhoneDownloads.freeBytes() < (64L shl 20)) "the phone's storage is full." else e.message))
             }
-        }
+        }.invokeOnCompletion { saving.removeAll(files.toSet()) }
     }
 
     fun showNotice(text: String) { _ui.update { it.copy(notice = text) } }
