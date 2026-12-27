@@ -16,7 +16,7 @@ use dishus_daemon::{
         AudioControl, AudioPacket, AudioStream, BoxFut, BoxFuture, CaptureProvider, CaptureSession,
         EncodedStream, InputSink, StreamConfig, StreamControl, TrackedInput, VideoFrame,
     },
-    config::{Config, FilesConfig},
+    config::{Config, FilesConfig, SshConfig},
     devices::DeviceStore,
     layout::{Geometry, Rect},
     net::{NetOptions, spawn_router},
@@ -275,7 +275,7 @@ impl Pc {
             stall_after,
             false,
             FilesConfig::default(),
-            dishus_proto::SSH_PORT,
+            SshConfig::default(),
         )
         .await
     }
@@ -286,7 +286,7 @@ impl Pc {
             None,
             true,
             FilesConfig::default(),
-            dishus_proto::SSH_PORT,
+            SshConfig::default(),
         )
         .await
     }
@@ -297,7 +297,7 @@ impl Pc {
             enabled: false,
             ..FilesConfig::default()
         };
-        Self::start_inner(Duration::ZERO, None, false, files, dishus_proto::SSH_PORT).await
+        Self::start_inner(Duration::ZERO, None, false, files, SshConfig::default()).await
     }
 
     /// File send turned on, files up to `max_file_mb`.
@@ -306,18 +306,15 @@ impl Pc {
             enabled: true,
             max_file_mb,
         };
-        Self::start_inner(Duration::ZERO, None, false, files, dishus_proto::SSH_PORT).await
+        Self::start_inner(Duration::ZERO, None, false, files, SshConfig::default()).await
     }
 
-    async fn start_ssh(ssh_port: u16) -> Self {
-        Self::start_inner(
-            Duration::ZERO,
-            None,
-            false,
-            FilesConfig::default(),
-            ssh_port,
-        )
-        .await
+    async fn start_ssh(port: u16) -> Self {
+        let ssh = SshConfig {
+            enabled: true,
+            port,
+        };
+        Self::start_inner(Duration::ZERO, None, false, FilesConfig::default(), ssh).await
     }
 
     async fn start_inner(
@@ -325,14 +322,14 @@ impl Pc {
         stall_after: Option<u64>,
         slow_first_audio: bool,
         files: FilesConfig,
-        ssh_port: u16,
+        ssh: SshConfig,
     ) -> Self {
         Self::start_geometry(
             capture_open,
             stall_after,
             slow_first_audio,
             files,
-            ssh_port,
+            ssh,
             Geometry::default(),
         )
         .await
@@ -344,7 +341,7 @@ impl Pc {
         stall_after: Option<u64>,
         slow_first_audio: bool,
         files: FilesConfig,
-        ssh_port: u16,
+        ssh: SshConfig,
         geometry: Geometry,
     ) -> Self {
         let audio_opens = Arc::new(AtomicU32::new(0));
@@ -354,7 +351,7 @@ impl Pc {
         paths.ensure().unwrap();
         let cfg = Config {
             pc_name: "test-pc".into(),
-            ssh_port,
+            ssh,
             files,
             ..Default::default()
         };
@@ -1372,51 +1369,144 @@ async fn ssh_pc(ssh_port: u16) -> (Pc, Client, PairedPc) {
     (pc, ph, paired)
 }
 
-async fn roundtrip(port: u16, msg: &[u8]) -> std::io::Result<Vec<u8>> {
+/// One line to the echo server and back.
+async fn echoes(tcp: &mut tokio::net::TcpStream) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
-    s.write_all(msg).await?;
-    let mut buf = vec![0; msg.len()];
-    timeout(Duration::from_secs(5), s.read_exact(&mut buf)).await??;
-    Ok(buf)
+    tcp.write_all(b"SSH-2.0-test\r\n").await?;
+    let mut buf = [0; 14];
+    timeout(Duration::from_secs(5), tcp.read_exact(&mut buf)).await??;
+    assert_eq!(&buf, b"SSH-2.0-test\r\n");
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn ssh_tunnel_reaches_local_ssh_server() {
-    let (_pc, ph, paired) = ssh_pc(echo_server().await).await;
-    let (port, task) = ph.ssh_tunnel(&paired).await.unwrap();
-    // Two connections over one tunnel, like a reconnecting SSH client.
-    assert_eq!(
-        roundtrip(port, b"SSH-2.0-test\r\n").await.unwrap(),
-        b"SSH-2.0-test\r\n"
-    );
-    assert_eq!(roundtrip(port, b"again").await.unwrap(), b"again");
-    task.abort();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn ssh_tunnel_refuses_unpaired_phone() {
-    let (pc, _ph, paired) = ssh_pc(echo_server().await).await;
-    let stranger = phone().await;
-    // Refused by the gate: either the connect fails or the first stream does.
-    if let Ok((port, _t)) = stranger.ssh_tunnel(&paired).await {
-        assert!(roundtrip(port, b"x").await.is_err());
-    }
-    assert!(pc.state.device(&stranger.endpoint_id()).is_none());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn ssh_tunnel_without_ssh_server_closes() {
-    // Bind then drop: a port nobody listens on.
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
+/// A paired phone with a terminal open.
+async fn open_terminal() -> (Pc, Client, tokio::net::TcpStream) {
+    let (pc, ph, paired) = ssh_pc(echo_server().await).await;
+    let (port, _task) = ph.ssh_tunnel(&paired).await.unwrap();
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
+        .unwrap();
+    echoes(&mut tcp).await.unwrap();
+    (pc, ph, tcp)
+}
+
+/// The terminal's connection ends by itself, soon.
+async fn assert_cut(mut tcp: tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt;
+    let r = timeout(Duration::from_secs(4), tcp.read(&mut [0; 8])).await;
+    assert!(
+        matches!(r, Ok(Ok(0) | Err(_))),
+        "the terminal is still open: {r:?}"
+    );
+}
+
+async fn ssh_refusal(ph: &Client, pc: &Pc) -> Option<dishus_core::Refusal> {
+    let e = ph.ssh_tunnel(&pc.as_paired()).await.expect_err("let in");
+    dishus_core::Refusal::find(&e)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_tunnel_carries_one_connection() {
+    let (_pc, ph, paired) = ssh_pc(echo_server().await).await;
+    let (port, _task) = ph.ssh_tunnel(&paired).await.unwrap();
+    let connect = || tokio::net::TcpStream::connect(("127.0.0.1", port));
+    let mut tcp = connect().await.unwrap();
+    echoes(&mut tcp).await.unwrap();
+    // Another app on the phone finds nothing to connect to.
+    assert!(connect().await.is_err());
+    echoes(&mut tcp).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_is_off_by_default() {
+    let pc = Pc::start().await;
+    let ph = phone().await;
+    ph.pair(&pc.pairing_link(), "p").await.unwrap();
+    assert_eq!(
+        ssh_refusal(&ph, &pc).await,
+        Some(dishus_core::Refusal::SshOff)
+    );
+    // A stranger isn't told.
+    assert_eq!(ssh_refusal(&phone().await, &pc).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_refuses_strangers_and_locked_or_expired_phones() {
+    use dishus_core::Refusal;
+    let (pc, ph, _) = ssh_pc(echo_server().await).await;
+    assert_eq!(ssh_refusal(&phone().await, &pc).await, None);
+    pc.state.kill().unwrap();
+    assert_eq!(ssh_refusal(&ph, &pc).await, Some(Refusal::Lockdown));
+    pc.state.unlock().unwrap();
+    pc.state
+        .devices
+        .write()
         .unwrap()
-        .local_addr()
+        .renew(&ph.endpoint_id(), 1, 0)
+        .unwrap();
+    assert_eq!(ssh_refusal(&ph, &pc).await, Some(Refusal::Expired));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ssh_says_when_the_pc_has_no_ssh_server() {
+    // Bind then drop: a port nobody listens on.
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = dead.local_addr().unwrap().port();
+    drop(dead);
+    let (pc, ph, _) = ssh_pc(port).await;
+    assert_eq!(
+        ssh_refusal(&ph, &pc).await,
+        Some(dishus_core::Refusal::SshNoServer)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_cuts_an_open_terminal() {
+    let (pc, _ph, tcp) = open_terminal().await;
+    assert_eq!(pc.state.kill().unwrap(), 1);
+    // Unlocking at once must not save it.
+    pc.state.unlock().unwrap();
+    assert_cut(tcp).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoke_cuts_an_open_terminal() {
+    let (pc, ph, tcp) = open_terminal().await;
+    pc.state.revoke("Pixel").unwrap();
+    assert_cut(tcp).await;
+    assert_eq!(ssh_refusal(&ph, &pc).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_another_phone_leaves_the_terminal_open() {
+    let (pc, _ph, mut tcp) = open_terminal().await;
+    let other = phone().await;
+    other.pair(&pc.pairing_link(), "other").await.unwrap();
+    pc.state.revoke("other").unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    echoes(&mut tcp).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_pairing_ends_the_terminal() {
+    let (pc, ph, paired) = ssh_pc(echo_server().await).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .port();
-    let (_pc, ph, paired) = ssh_pc(dead).await;
-    let (port, _t) = ph.ssh_tunnel(&paired).await.unwrap();
-    assert!(roundtrip(port, b"SSH-2.0-test\r\n").await.is_err());
+        .as_secs();
+    // Two seconds left of a one-day pairing.
+    pc.state
+        .devices
+        .write()
+        .unwrap()
+        .renew(&ph.endpoint_id(), 1, now - 86_400 + 2)
+        .unwrap();
+    let (port, _task) = ph.ssh_tunnel(&paired).await.unwrap();
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    echoes(&mut tcp).await.unwrap();
+    assert_cut(tcp).await;
 }
 
 // ---------- file send (session/3) ----------
@@ -2139,7 +2229,7 @@ async fn switching_monitors_moves_the_pointer_without_reconnecting() {
         None,
         false,
         FilesConfig::default(),
-        dishus_proto::SSH_PORT,
+        SshConfig::default(),
         desk(2, 2),
     )
     .await;
@@ -2189,7 +2279,7 @@ async fn one_of_two_monitors_shared_tells_the_phone_and_stays_relative() {
         None,
         false,
         FilesConfig::default(),
-        dishus_proto::SSH_PORT,
+        SshConfig::default(),
         desk(2, 1),
     )
     .await;

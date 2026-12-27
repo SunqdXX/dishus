@@ -209,7 +209,7 @@ async fn handle(ctx: &IpcContext, req: IpcRequest) -> IpcResponse {
                     path: s.path,
                 })
                 .collect();
-            IpcResponse::Status(IpcStatus {
+            IpcResponse::Status(Box::new(IpcStatus {
                 version: dishus_proto::VERSION.into(),
                 pc_name: st.config.pc_name.clone(),
                 endpoint_id: ctx.endpoint.id().to_string(),
@@ -222,7 +222,16 @@ async fn handle(ctx: &IpcContext, req: IpcRequest) -> IpcResponse {
                 capture_backend: ctx.capture_backend.read().expect("capture desc").clone(),
                 input_backend: ctx.input_backend.lock().expect("input status").clone(),
                 files: files_summary(st),
-            })
+                ssh: if st.config.ssh.enabled {
+                    format!(
+                        "on, to 127.0.0.1:{} ({} open)",
+                        st.config.ssh.port,
+                        st.tunnel_count()
+                    )
+                } else {
+                    "off".into()
+                },
+            }))
         }
         IpcRequest::List => {
             let connected: Vec<String> = st.sessions().iter().map(|s| s.peer.to_string()).collect();

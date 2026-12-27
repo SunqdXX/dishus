@@ -54,6 +54,8 @@ fn refusal_reason(r: crate::Refusal) -> &'static str {
     match r {
         crate::Refusal::Lockdown => "Lockdown",
         crate::Refusal::Expired => "Expired",
+        crate::Refusal::SshOff => "SshOff",
+        crate::Refusal::SshNoServer => "SshNoServer",
     }
 }
 

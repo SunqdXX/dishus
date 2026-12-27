@@ -25,6 +25,7 @@ pub mod pacing;
 pub mod pairing;
 pub mod paths;
 pub mod session;
+pub mod ssh;
 pub mod state;
 pub mod updates;
 

@@ -24,11 +24,30 @@ pub struct Config {
     /// Fixed UDP port for direct connections (0 = random). Not a listening TCP port; QUIC only
     /// answers peers that pass the allowlist gate. Set it only if you forward it on your router.
     pub udp_port: u16,
-    /// The local SSH server the phone's SSH mode is tunnelled to (on 127.0.0.1).
-    pub ssh_port: u16,
     pub video: VideoConfig,
     pub files: FilesConfig,
+    pub ssh: SshConfig,
     pub updates: UpdatesConfig,
+}
+
+/// The phone's SSH terminal (see `ssh.rs`). Off by default: a shell can do far more than a
+/// screen and a keyboard. Restart the daemon after a change.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SshConfig {
+    /// Let paired phones reach this PC's own SSH server, which still asks for the PC's login.
+    pub enabled: bool,
+    /// Where that server listens, on 127.0.0.1.
+    pub port: u16,
+}
+
+impl Default for SshConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 22,
+        }
+    }
 }
 
 /// Update check (see `updates.rs`): one request a day to GitHub's release list, a notification
@@ -119,9 +138,9 @@ impl Default for Config {
             expiry_days: DEFAULT_EXPIRY_DAYS,
             pairing_ttl_secs: 60,
             udp_port: 0,
-            ssh_port: dishus_proto::SSH_PORT,
             video: VideoConfig::default(),
             files: FilesConfig::default(),
+            ssh: SshConfig::default(),
             updates: UpdatesConfig::default(),
         }
     }
@@ -248,6 +267,15 @@ mod tests {
         assert_eq!(c.files.max_bytes(), 10 << 20);
         let c: Config = toml::from_str("[files]\nmax_file_mb = 0\n").unwrap();
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn ssh_is_off_unless_turned_on() {
+        assert!(!Config::default().ssh.enabled);
+        let c: Config = toml::from_str("[ssh]\nport = 2222\n").unwrap();
+        assert!(!c.ssh.enabled, "a port alone does not turn it on");
+        let c: Config = toml::from_str("[ssh]\nenabled = true\n").unwrap();
+        assert!(c.ssh.enabled && c.ssh.port == 22);
     }
 
     #[test]

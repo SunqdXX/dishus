@@ -58,10 +58,11 @@ pub fn session_version(alpn: &[u8]) -> Option<u8> {
 
 /// ALPN of the pairing handshake. Only accepted while the pairing window is open.
 pub const ALPN_PAIR: &[u8] = b"dishus/pair/1";
-/// SSH tunnel: each bi stream the phone opens is piped to the PC's own SSH server
-/// (127.0.0.1:[`SSH_PORT`]). Same allowlist as a session; SSH still asks for the PC's login.
+/// SSH tunnel, if the PC allows it (`[ssh] enabled`). Same allowlist as a session. The PC opens
+/// one uni stream and finishes it empty when its SSH server answers, or closes the connection with
+/// a [`close_code`]; then the one bi stream the phone opens is piped to that server, which still
+/// asks for the PC's login.
 pub const ALPN_SSH: &[u8] = b"dishus/ssh/1";
-pub const SSH_PORT: u16 = 22;
 
 /// The release name people see: `0.31` for crate version 0.31.0 (releases are X.31 and X.69).
 pub const VERSION: &str = short_version(env!("CARGO_PKG_VERSION"));
@@ -112,8 +113,10 @@ pub mod close_code {
     pub const LOCKDOWN: u32 = 2;
     /// The pairing expired; `dishus renew` on the PC or pair again.
     pub const EXPIRED: u32 = 3;
-    /// Stream reset on an SSH tunnel: nothing listens on the PC's SSH port.
-    pub const SSH_UNAVAILABLE: u32 = 4;
+    /// SSH tunnel: allowed, but no SSH server answers on the PC.
+    pub const SSH_NO_SERVER: u32 = 4;
+    /// SSH tunnel: turned off in the PC's config (the default).
+    pub const SSH_OFF: u32 = 5;
 }
 
 /// Hard cap on a single control-stream frame (bytes, excluding the 4-byte length prefix).

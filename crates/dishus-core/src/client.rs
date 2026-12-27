@@ -35,6 +35,10 @@ pub enum Refusal {
     Lockdown,
     /// The pairing expired.
     Expired,
+    /// SSH is turned off in the PC's config (the default).
+    SshOff,
+    /// SSH is allowed, but no SSH server answers on the PC.
+    SshNoServer,
 }
 
 impl std::fmt::Display for Refusal {
@@ -46,6 +50,8 @@ impl std::fmt::Display for Refusal {
             Refusal::Expired => {
                 "the pairing has expired; run `dishus renew` on the PC or pair again"
             }
+            Refusal::SshOff => "SSH is turned off in the PC's DiShus settings",
+            Refusal::SshNoServer => "no SSH server is running on the PC",
         })
     }
 }
@@ -58,6 +64,8 @@ impl Refusal {
                 match u32::try_from(c.error_code.into_inner()).ok()? {
                     dishus_proto::close_code::LOCKDOWN => Some(Refusal::Lockdown),
                     dishus_proto::close_code::EXPIRED => Some(Refusal::Expired),
+                    dishus_proto::close_code::SSH_OFF => Some(Refusal::SshOff),
+                    dishus_proto::close_code::SSH_NO_SERVER => Some(Refusal::SshNoServer),
                     _ => None,
                 }
             }
@@ -249,13 +257,17 @@ impl Client {
 }
 
 impl Client {
-    /// Opens an SSH tunnel to a paired PC: returns a loopback port whose TCP connections are
-    /// carried over iroh (direct or relayed, so it also works away from home) to the PC's own
-    /// SSH server. The tunnel lives until the returned task is aborted or the PC closes it.
+    /// Opens an SSH tunnel to a paired PC: returns a loopback port that takes one TCP connection
+    /// and carries it over iroh (direct or relayed, so it also works away from home) to the PC's
+    /// own SSH server. Only one, so no other app on the phone can use the port later. The tunnel
+    /// lives until that connection ends, the returned task is aborted or the PC closes it.
     pub async fn ssh_tunnel(&self, pc: &PairedPc) -> Result<(u16, JoinHandle<()>)> {
         let addr = pc_addr(&pc.endpoint_id, &pc.relays, &pc.addrs)?;
         let conn = timeout(CONNECT_TIMEOUT, async {
-            anyhow::Ok(self.endpoint.connect(addr, ALPN_SSH).await?)
+            let conn = self.endpoint.connect(addr, ALPN_SSH).await?;
+            // The PC's go-ahead: without it, the close code says why.
+            conn.accept_uni().await?;
+            anyhow::Ok(conn)
         })
         .await
         .context("timed out reaching the PC")?
@@ -266,39 +278,20 @@ impl Client {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let task = tokio::spawn(async move {
-            loop {
-                let tcp = tokio::select! {
-                    a = listener.accept() => match a { Ok((t, _)) => t, Err(_) => break },
-                    _ = conn.closed() => break,
-                };
-                let Ok((send, recv)) = conn.open_bi().await else {
-                    break;
-                };
-                tokio::spawn(pipe_tcp(tcp, send, recv));
+            tokio::select! {
+                _ = async {
+                    let (mut tcp, _) = listener.accept().await?;
+                    drop(listener);
+                    let (send, recv) = conn.open_bi().await?;
+                    let mut stream = tokio::io::join(recv, send);
+                    tokio::io::copy_bidirectional(&mut tcp, &mut stream).await
+                } => {}
+                _ = conn.closed() => {}
             }
             conn.close(0u32.into(), b"");
         });
         Ok((port, task))
     }
-}
-
-async fn pipe_tcp(
-    tcp: tokio::net::TcpStream,
-    mut send: iroh::endpoint::SendStream,
-    mut recv: iroh::endpoint::RecvStream,
-) {
-    let (mut tr, mut tw) = tcp.into_split();
-    let up = async {
-        tokio::io::copy(&mut tr, &mut send).await?;
-        send.finish()?;
-        std::io::Result::Ok(())
-    };
-    let down = async {
-        tokio::io::copy(&mut recv, &mut tw).await?;
-        tokio::io::AsyncWriteExt::shutdown(&mut tw).await
-    };
-    // Either side failing ends both: dropping the halves closes the TCP socket and the stream.
-    let _ = tokio::try_join!(up, down);
 }
 
 /// One Opus packet from the PC (session/2). `seq` gaps are lost or dropped packets.

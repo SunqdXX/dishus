@@ -70,11 +70,13 @@ pub struct IpcStatus {
     pub input_backend: String,
     /// "off", or where files from the phone go and how many came since the daemon started.
     pub files: String,
+    /// "off", or the port of the SSH server and how many terminals are open.
+    pub ssh: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IpcResponse {
-    Status(IpcStatus),
+    Status(Box<IpcStatus>),
     Devices(Vec<IpcDevice>),
     Pairing {
         uri: String,

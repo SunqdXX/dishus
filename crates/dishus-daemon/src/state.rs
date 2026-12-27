@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use iroh::EndpointId;
+use iroh::{EndpointId, endpoint::Connection};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
@@ -55,6 +55,8 @@ pub struct AppState {
     pub lockdown: AtomicBool,
     session: Mutex<Option<ActiveSession>>,
     next_session_id: AtomicU64,
+    /// Open SSH terminals (see `ssh.rs`), closed by whatever ends a phone's session.
+    tunnels: Mutex<HashMap<u64, (EndpointId, Connection)>>,
     pub limiter: Mutex<RateLimiter>,
     pub notifier: Notifier,
     pub input: Mutex<TrackedInput>,
@@ -88,6 +90,7 @@ impl AppState {
             lockdown: AtomicBool::new(lockdown),
             session: Mutex::new(None),
             next_session_id: AtomicU64::new(1),
+            tunnels: Mutex::default(),
             limiter: Mutex::new(RateLimiter::default()),
             notifier,
             input: Mutex::new(input),
@@ -374,17 +377,60 @@ impl AppState {
         Some((a.name.clone(), a.files_out.clone()?))
     }
 
-    pub fn end_all_sessions(&self, reason: ByeReason) -> usize {
-        match self.session.lock().expect("session lock").take() {
-            Some(a) => {
-                let _ = a.cancel.send(Some(reason));
-                1
-            }
-            None => 0,
+    /// List an SSH terminal so that `kill` and `revoke` can cut it. None if the phone isn't
+    /// allowed any more.
+    pub fn add_tunnel(&self, conn: &Connection) -> Option<u64> {
+        let id = self.next_session_id.fetch_add(1, Ordering::SeqCst);
+        let peer = conn.remote_id();
+        self.tunnels
+            .lock()
+            .expect("tunnels lock")
+            .insert(id, (peer, conn.clone()));
+        // Checked after listing it: a `kill` or `revoke` just before this found nothing to cut.
+        if !self.is_session_allowed(&peer) {
+            self.remove_tunnel(id);
+            return None;
         }
+        Some(id)
+    }
+
+    pub fn remove_tunnel(&self, id: u64) {
+        self.tunnels.lock().expect("tunnels lock").remove(&id);
+    }
+
+    pub fn tunnel_count(&self) -> usize {
+        self.tunnels.lock().expect("tunnels lock").len()
+    }
+
+    /// Close the SSH terminals of this phone, or of all. How many there were.
+    fn cut_tunnels(&self, of: Option<&EndpointId>) -> usize {
+        let mut t = self.tunnels.lock().expect("tunnels lock");
+        let before = t.len();
+        t.retain(|_, (peer, conn)| {
+            let keep = of.is_some_and(|p| p != peer);
+            if !keep {
+                conn.close(self.refusal_code(peer).into(), b"");
+            }
+            keep
+        });
+        before - t.len()
+    }
+
+    /// Ends the screen session and every SSH terminal. How many there were.
+    pub fn end_all_sessions(&self, reason: ByeReason) -> usize {
+        let tunnels = self.cut_tunnels(None);
+        tunnels
+            + match self.session.lock().expect("session lock").take() {
+                Some(a) => {
+                    let _ = a.cancel.send(Some(reason));
+                    1
+                }
+                None => 0,
+            }
     }
 
     pub fn end_sessions_of(&self, peer: &EndpointId, reason: ByeReason) {
+        self.cut_tunnels(Some(peer));
         let mut s = self.session.lock().expect("session lock");
         if s.as_ref().is_some_and(|a| a.peer == *peer)
             && let Some(a) = s.take()

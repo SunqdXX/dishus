@@ -32,7 +32,8 @@ impl fmt::Debug for Gate {
     }
 }
 
-/// Any session version or the SSH tunnel: the same allowlist and refusal reasons apply.
+/// Any session version or the SSH tunnel: the same allowlist and refusal reasons apply (SSH must
+/// also be turned on).
 fn is_session(alpn: &[u8]) -> bool {
     session_version(alpn).is_some() || alpn == ALPN_SSH
 }
@@ -40,7 +41,7 @@ fn is_session(alpn: &[u8]) -> bool {
 /// Pure decision used by the hook (also unit-tested).
 pub fn admit(state: &AppState, alpn: &[u8], peer: &iroh::EndpointId) -> bool {
     if is_session(alpn) {
-        state.is_session_allowed(peer)
+        state.is_session_allowed(peer) && (alpn != ALPN_SSH || state.config.ssh.enabled)
     } else if alpn == ALPN_PAIR {
         state.is_pairing_open()
     } else {
@@ -59,7 +60,9 @@ impl EndpointHooks for Gate {
                 peer.fmt_short(),
                 String::from_utf8_lossy(conn.alpn())
             );
-            let code = if is_session(conn.alpn()) {
+            let code = if self.0.is_session_allowed(&peer) && conn.alpn() == ALPN_SSH {
+                dishus_proto::close_code::SSH_OFF
+            } else if is_session(conn.alpn()) {
                 self.0.refusal_code(&peer)
             } else {
                 dishus_proto::close_code::REFUSED
