@@ -387,14 +387,9 @@ fn stream(
         );
     }
     let mut cand = 0;
-    let mut enc = open_encoder(
-        &candidates,
-        &mut cand,
-        &devmgr,
-        out_size,
-        p.fps,
-        p.bitrate_kbps,
-    )?;
+    // The bitrate now, not at the start: a replacement encoder must not jump back.
+    let mut kbps = p.bitrate_kbps;
+    let mut enc = open_encoder(&candidates, &mut cand, &devmgr, out_size, p.fps, kbps)?;
     let mut readback: Option<Readback> = None;
     let mut painter = CursorPainter::new();
     let epoch = Instant::now();
@@ -409,8 +404,9 @@ fn stream(
         if ctl.keyframe.swap(false, Ordering::SeqCst) {
             pending_key = true;
         }
-        let kbps = ctl.bitrate.swap(0, Ordering::SeqCst);
-        if kbps != 0 {
+        let wanted = ctl.bitrate.swap(0, Ordering::SeqCst);
+        if wanted != 0 {
+            kbps = wanted;
             enc.set_bitrate(kbps);
         }
         let interval =
@@ -579,7 +575,7 @@ fn stream(
                 &devmgr,
                 out_size,
                 ctl.fps.load(Ordering::SeqCst) as u8,
-                p.bitrate_kbps,
+                kbps,
             )?;
             pending_key = true;
         }

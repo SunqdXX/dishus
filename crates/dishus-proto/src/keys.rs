@@ -1,8 +1,9 @@
 //! Linux evdev keycodes accepted from the phone.
 //!
 //! The phone sends physical keycodes (from `linux/input-event-codes.h`), never characters, so
-//! every compositor shortcut works. The daemon refuses codes that could power off / suspend the
-//! machine (a stray tap should not be able to do that) and anything outside the keyboard range.
+//! every compositor shortcut works. The daemon refuses the power, sleep and suspend keys (a stray
+//! tap should not be able to do that) and anything outside the keyboard range. Print Screen (99)
+//! is allowed; with Alt held it is Linux's magic SysRq key, as on a real keyboard.
 
 /// Highest keyboard keycode we accept (KEY_MICMUTE = 248).
 pub const MAX_KEYCODE: u16 = 248;

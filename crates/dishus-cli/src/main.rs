@@ -137,24 +137,23 @@ fn write_lockdown_offline() -> Result<PathBuf> {
 
 #[cfg(not(windows))]
 fn devices_file() -> Result<PathBuf> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(v) => PathBuf::from(v),
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME not set")?).join(".config"),
-    };
-    Ok(base.join("dishus/devices.toml"))
+    Ok(xdg_dir("XDG_CONFIG_HOME", ".config")?.join("dishus/devices.toml"))
+}
+
+/// Like the daemon's `paths.rs`: a relative path in the variable is ignored.
+#[cfg(not(windows))]
+fn xdg_dir(var: &str, in_home: &str) -> Result<PathBuf> {
+    match std::env::var_os(var).map(PathBuf::from) {
+        Some(p) if p.is_absolute() => Ok(p),
+        _ => Ok(PathBuf::from(std::env::var_os("HOME").context("HOME not set")?).join(in_home)),
+    }
 }
 
 /// Same path the daemon uses (`$XDG_STATE_HOME/dishus/lockdown`); the daemon only checks that
 /// it exists, so the CLI can enforce lockdown even when the daemon is hung or stopped.
 #[cfg(not(windows))]
 fn lockdown_file() -> Result<PathBuf> {
-    let base = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        Some(v) => PathBuf::from(v),
-        None => {
-            PathBuf::from(std::env::var_os("HOME").context("HOME not set")?).join(".local/state")
-        }
-    };
-    Ok(base.join("dishus/lockdown"))
+    Ok(xdg_dir("XDG_STATE_HOME", ".local/state")?.join("dishus/lockdown"))
 }
 
 #[cfg(not(windows))]
@@ -309,20 +308,24 @@ const SETUP_TEXT: [&str; 2] = [
 #[cfg(not(windows))]
 const STOP_DESC: &str = "`systemctl --user stop dishus`";
 #[cfg(not(windows))]
-fn stop_daemon() -> std::io::Result<std::process::ExitStatus> {
-    std::process::Command::new("systemctl")
+fn stop_daemon() -> Result<()> {
+    let st = std::process::Command::new("systemctl")
         .args(["--user", "stop", "dishus.service"])
-        .status()
+        .status()?;
+    if !st.success() {
+        bail!("{st}");
+    }
+    Ok(())
 }
 
 /// End this user's daemon (and its capture worker, which runs the same exe); processes of
 /// other accounts are skipped.
 #[cfg(windows)]
 const STOP_DESC: &str = "ending this user's dishus-daemon.exe processes";
-/// Returns how many processes were ended.
 #[cfg(windows)]
-fn stop_daemon() -> std::io::Result<usize> {
-    dishus_win::kill_own("dishus-daemon.exe")
+fn stop_daemon() -> Result<()> {
+    dishus_win::kill_own("dishus-daemon.exe")?;
+    Ok(())
 }
 
 fn now() -> u64 {
@@ -575,12 +578,18 @@ async fn main() -> Result<()> {
                 eprintln!("kill via daemon failed: {e:#}\nStopping the service instead.");
                 // Persist lockdown first so a restart (or reboot) of the daemon stays locked.
                 let lock = write_lockdown_offline();
-                let st = stop_daemon();
+                let stopped = stop_daemon();
                 match &lock {
                     Ok(p) => eprintln!("lockdown flag written: {}", p.display()),
                     Err(e) => eprintln!("could not write lockdown flag: {e:#}"),
                 }
-                bail!("daemon unreachable; {STOP_DESC} -> {st:?}");
+                stopped.with_context(|| format!("{STOP_DESC} failed"))?;
+                // A daemon started by hand is not the service: only its silence proves it.
+                if connect().await.is_ok() {
+                    bail!("a dishus-daemon is still running; end that process yourself");
+                }
+                lock.context("DiShus is stopped, but not locked")?;
+                println!("DiShus is stopped and locked. `dishus unlock` lifts the lock.");
             }
         },
         Cmd::Unlock => match call(IpcRequest::Unlock, short).await {

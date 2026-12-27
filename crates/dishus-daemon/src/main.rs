@@ -287,22 +287,21 @@ async fn main() -> Result<()> {
     // Windows: no SIGTERM. Log-off ends the process; `dishus kill` falls back to taskkill.
     #[cfg(windows)]
     let terminate = std::future::pending::<Option<()>>();
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {},
-        _ = terminate => {},
-        r = ipc_task => {
-            match r {
-                Ok(Err(e)) => tracing::error!("control socket failed: {e:#}"),
-                Err(e) => tracing::error!("control socket task: {e}"),
-                Ok(Ok(())) => {}
-            }
-        }
-    }
+    // Without the control socket there is no `dishus kill`: stop, and report failure so that
+    // systemd starts the daemon again.
+    let result = tokio::select! {
+        _ = tokio::signal::ctrl_c() => Ok(()),
+        _ = terminate => Ok(()),
+        r = ipc_task => match r {
+            Ok(r) => r.context("control socket failed"),
+            Err(e) => Err(e).context("control socket task"),
+        },
+    };
     tracing::info!("shutting down");
     state.end_all_sessions(dishus_proto::ByeReason::Normal);
     state.end_session_input();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), router.shutdown()).await;
     #[cfg(not(windows))]
     let _ = std::fs::remove_file(state.paths.socket());
-    Ok(())
+    result
 }

@@ -42,6 +42,9 @@ fn files_summary(st: &AppState) -> String {
     )
 }
 
+/// Pause after a failed accept, so a lasting error doesn't spin.
+const ACCEPT_RETRY: Duration = Duration::from_millis(200);
+
 #[cfg(not(windows))]
 pub async fn serve(ctx: Arc<IpcContext>) -> Result<()> {
     let path = ctx.state.paths.socket();
@@ -54,7 +57,15 @@ pub async fn serve(ctx: Arc<IpcContext>) -> Result<()> {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let my_uid = rustix::process::getuid().as_raw();
     loop {
-        let (stream, _) = listener.accept().await?;
+        // One failed accept (out of file handles, say) must not take the whole daemon down.
+        let stream = match listener.accept().await {
+            Ok((s, _)) => s,
+            Err(e) => {
+                tracing::warn!("control socket: {e}");
+                tokio::time::sleep(ACCEPT_RETRY).await;
+                continue;
+            }
+        };
         match stream.peer_cred() {
             Ok(c) if c.uid() == my_uid => {}
             other => {
@@ -76,10 +87,16 @@ pub async fn serve(ctx: Arc<IpcContext>) -> Result<()> {
     let mut server = dishus_win::create_pipe_server(&name, true)
         .with_context(|| format!("creating control pipe {name}"))?;
     loop {
-        server.connect().await?;
+        // Fails when a client left before we got to it; that instance is used up then.
+        let connected = server.connect().await;
         let stream = server;
         server = dishus_win::create_pipe_server(&name, false)
             .with_context(|| format!("creating control pipe {name}"))?;
+        if let Err(e) = connected {
+            tracing::warn!("control pipe: {e}");
+            tokio::time::sleep(ACCEPT_RETRY).await;
+            continue;
+        }
         match dishus_win::pipe_client_sid(&stream) {
             Ok(sid) if sid == my_sid => {}
             other => {
