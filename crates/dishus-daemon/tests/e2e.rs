@@ -874,6 +874,53 @@ async fn failed_save_still_cuts_and_never_lets_in() {
     let other = phone().await;
     assert!(other.pair(&pc.pairing_link(), "o").await.is_err());
     assert!(pc.state.device(&other.endpoint_id()).is_none());
+    // Still kept out, and once the disk has room again the same revoke goes through.
+    refusal(&ph, &pc.as_paired()).await;
+    std::fs::remove_dir_all(&file).unwrap();
+    pc.state.revoke("p").expect("a second revoke");
+    let stored = std::fs::read_to_string(&file).unwrap();
+    assert!(!stored.contains("\"p\""), "{stored}");
+}
+
+/// Input already on its way when `dishus kill` runs must not reach the PC after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_typed_after_kill() {
+    let pc = Pc::start().await;
+    let ph = phone().await;
+    ph.pair(&pc.pairing_link(), "p").await.unwrap();
+    for round in 0..12 {
+        let s = Arc::new(connect(&ph, &pc.as_paired()).await.unwrap());
+        let before = pc.input.log().len();
+        let flood = {
+            let s = s.clone();
+            tokio::spawn(async move {
+                while s.send(ClientMsg::MouseMove { dx: 1, dy: 0 }).is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        wait_for(|| pc.input.log().len() > before + 200).await;
+        pc.state.kill().unwrap();
+        let at_kill = pc.input.log().len();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        flood.abort();
+        assert_eq!(pc.input.log().len(), at_kill, "round {round}");
+        pc.state.unlock().unwrap();
+    }
+}
+
+/// Killed while the PC still waits for screen capture (a portal dialog): cut at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_does_not_wait_for_capture_to_open() {
+    let pc = Pc::start_with(Duration::from_secs(10)).await;
+    let (_raw, conn) = raw_paired(&pc, Default::default()).await;
+    let (mut send, _recv) = conn.open_bi().await.unwrap();
+    write_frame(&mut send, &raw_hello(), 4096).await.unwrap();
+    wait_for(|| pc.state.sessions().len() == 1).await;
+    assert_eq!(pc.state.kill().unwrap(), 1);
+    timeout(Duration::from_secs(3), conn.closed())
+        .await
+        .expect("still connected while capture opens");
 }
 
 /// The PC sends nothing until screen capture is open (up to 15 s on a slow portal); the phone

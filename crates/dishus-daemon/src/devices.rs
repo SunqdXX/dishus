@@ -134,6 +134,13 @@ impl DeviceStore {
         Ok(d.expires_at)
     }
 
+    /// Keep the entry but let the device in no more (a revoke that could not be stored).
+    pub fn expire(&mut self, id: &str) {
+        if let Some(d) = self.devices.iter_mut().find(|d| d.id == id) {
+            d.expires_at = 0;
+        }
+    }
+
     pub fn touch(&mut self, id: &EndpointId, now: u64) {
         let hex = id.to_string();
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == hex) {

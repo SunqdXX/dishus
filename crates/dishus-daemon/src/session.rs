@@ -205,7 +205,18 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
     let writer = tokio::spawn(writer_task(send, out_rx));
 
     // Capture permission (portal session) for the lifetime of this connection.
-    let capture = match timeout(CAPTURE_OPEN_TIMEOUT, state.capture.open()).await {
+    // Opening it can take a while (a dialog at the PC), and must not hold up being cut off.
+    let opened = tokio::select! {
+        r = timeout(CAPTURE_OPEN_TIMEOUT, state.capture.open()) => r,
+        _ = cancel.changed() => {
+            drop(guard);
+            let reason = cancel.borrow().unwrap_or(ByeReason::Normal);
+            goodbye(&conn, out_tx, writer, reason).await;
+            return Ok(());
+        }
+        _ = conn.closed() => return Ok(()),
+    };
+    let capture = match opened {
         Ok(Ok(c)) => Some(c),
         Ok(Err(e)) => {
             tracing::warn!("capture unavailable: {e:#}");
@@ -306,6 +317,18 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
     expiry.tick().await;
     let reason = loop {
         tokio::select! {
+            // Being cut off goes before anything the phone still has queued.
+            biased;
+            _ = cancel.changed() => {
+                break cancel.borrow().unwrap_or(ByeReason::Normal);
+            }
+            _ = conn.closed() => break ByeReason::Normal,
+            _ = expiry.tick() => {
+                if !state.is_session_allowed(&peer) {
+                    break ByeReason::Revoked;
+                }
+                state.set_session_path(sid, path_summary(&conn));
+            }
             r = msg_rx.recv() => {
                 let msg = match r {
                     None | Some(Err(FrameError::Closed)) => break ByeReason::Normal,
@@ -320,7 +343,7 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
                 // A full queue (a phone that stopped reading, a stuck capture) can hold this up
                 // for good, so ending the session must not depend on it finishing.
                 let handled = tokio::select! {
-                    r = handle_msg(&state, &peer, v2, msg, &out_tx, &vid_tx, &mut audio) => r,
+                    r = handle_msg(&state, (sid, &peer), v2, msg, &out_tx, &vid_tx, &mut audio) => r,
                     _ = cancel.changed() => break cancel.borrow().unwrap_or(ByeReason::Normal),
                     _ = conn.closed() => break ByeReason::Normal,
                     _ = tokio::time::sleep(idle) => break ByeReason::Timeout,
@@ -348,16 +371,6 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
                     }
                 }
             }
-            _ = cancel.changed() => {
-                break cancel.borrow().unwrap_or(ByeReason::Normal);
-            }
-            _ = expiry.tick() => {
-                if !state.is_session_allowed(&peer) {
-                    break ByeReason::Revoked;
-                }
-                state.set_session_path(sid, path_summary(&conn));
-            }
-            _ = conn.closed() => break ByeReason::Normal,
         }
     };
     reader.abort();
@@ -373,14 +386,24 @@ pub async fn handle(state: Arc<AppState>, conn: Connection) -> Result<()> {
         outgoing.abort();
     }
     drop(audio);
+    goodbye(&conn, out_tx, writer, reason).await;
+    Ok(())
+}
+
+/// Tell the phone why, briefly, then close the connection whether it listened or not.
+async fn goodbye(
+    conn: &Connection,
+    out: mpsc::Sender<ServerMsg>,
+    writer: tokio::task::JoinHandle<()>,
+    reason: ByeReason,
+) {
     let _ = timeout(Duration::from_millis(1500), async {
-        let _ = out_tx.send(ServerMsg::Bye { reason }).await;
-        drop(out_tx);
+        let _ = out.send(ServerMsg::Bye { reason }).await;
+        drop(out);
         let _ = writer.await;
     })
     .await;
     conn.close(0u32.into(), b"bye");
-    Ok(())
 }
 
 fn truncate(s: &str) -> String {
@@ -394,27 +417,24 @@ fn truncate(s: &str) -> String {
 /// Returns Ok(false) when the client said goodbye.
 async fn handle_msg(
     state: &AppState,
-    peer: &iroh::EndpointId,
+    (sid, peer): (u64, &iroh::EndpointId),
     v2: bool,
     msg: ClientMsg,
     out: &mpsc::Sender<ServerMsg>,
     vid: &mpsc::Sender<VideoCmd>,
     audio: &mut AudioSlot,
 ) -> Result<bool> {
-    let input_res = {
-        let mut input = state.input.lock().expect("input lock");
-        match &msg {
-            ClientMsg::Key { code, down } => Some(input.key(*code, *down)),
-            ClientMsg::MouseMove { dx, dy } => Some(input.motion((*dx).into(), (*dy).into())),
-            ClientMsg::MouseButton { button, down } => Some(input.button(*button, *down)),
-            ClientMsg::Scroll { dx, dy } => Some(input.scroll((*dx).into(), (*dy).into())),
-            ClientMsg::ReleaseAll => {
-                input.release_all();
-                None
-            }
-            _ => None,
+    let input_res = state.input_of(sid, |input| match &msg {
+        ClientMsg::Key { code, down } => input.key(*code, *down),
+        ClientMsg::MouseMove { dx, dy } => input.motion((*dx).into(), (*dy).into()),
+        ClientMsg::MouseButton { button, down } => input.button(*button, *down),
+        ClientMsg::Scroll { dx, dy } => input.scroll((*dx).into(), (*dy).into()),
+        ClientMsg::ReleaseAll => {
+            input.release_all();
+            Ok(())
         }
-    };
+        _ => Ok(()),
+    });
     if let Some(Err(e)) = input_res {
         tracing::error!("input injection failed: {e}");
     }

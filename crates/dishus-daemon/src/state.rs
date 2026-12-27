@@ -247,19 +247,30 @@ impl AppState {
     pub fn revoke(&self, selector: &str) -> Result<Device> {
         let (dev, saved) = {
             let mut d = self.devices.write().expect("devices lock");
+            let before = d.clone();
             let dev = d.revoke(selector)?;
             let saved = if self.persist {
                 d.save(&self.paths)
             } else {
                 Ok(())
             };
+            if saved.is_err() {
+                // Listed, so the revoke can be repeated, but expired: not let in.
+                *d = before;
+                d.expire(&dev.id);
+            }
             (dev, saved)
         };
         // Cut the phone off first: a full disk must not keep it connected.
         if let Some(id) = dev.endpoint_id() {
             self.end_sessions_of(&id, ByeReason::Revoked);
         }
-        saved.with_context(|| format!("{} is cut off only until DiShus restarts", dev.name))?;
+        saved.with_context(|| {
+            format!(
+                "{} is cut off, but only until DiShus restarts: revoke it again once this is fixed",
+                dev.name
+            )
+        })?;
         self.notifier.notify("DiShus: device revoked", &dev.name);
         Ok(dev)
     }
@@ -394,6 +405,14 @@ impl AppState {
                 path: a.path.clone(),
             })
             .collect()
+    }
+
+    /// Use the input for session `id`. None once it was killed, revoked or replaced: whatever it
+    /// still had on the way is dropped. (Lock order everywhere: session, then input.)
+    pub fn input_of<R>(&self, id: u64, f: impl FnOnce(&mut TrackedInput) -> R) -> Option<R> {
+        let s = self.session.lock().expect("session lock");
+        s.as_ref().filter(|a| a.id == id)?;
+        Some(f(&mut self.input.lock().expect("input lock")))
     }
 
     /// Mid-session: let go of held keys and buttons (lock keys stay as the phone set them).
