@@ -48,27 +48,37 @@ recording.
 
 ## SSH terminal
 
-Home → **SSH**. Pick a paired PC (goes through DiShus: no IP, works away from home) or "Other
-computer" and type its address, then the PC's username and password. **Remember on this phone**
-keeps the login of a paired PC on the phone, encrypted with a key that stays in the Android
-Keystore.
+A terminal on the PC, on the phone. It is off by default: with the PC's login a phone can then do
+anything that account can. To allow it, on the PC:
+
+1. Run an SSH server.
+   - **Linux:** package `openssh` or `openssh-server`, then `sudo systemctl enable --now sshd`
+     (`ssh` on Debian and Ubuntu).
+   - **Windows:** Settings → System → Optional features → add **OpenSSH Server**, then start
+     "OpenSSH SSH Server" in Services and set it to Automatic.
+2. Put `enabled = true` under `[ssh]` in `config.toml` and restart DiShus (see
+   [Settings](#settings)). `dishus status` shows whether it is on.
+
+DiShus reaches the SSH server on `127.0.0.1`, so it doesn't need an open port 22. Windows opens
+that port when it installs the server; if you only use SSH through DiShus, turn off the "OpenSSH
+SSH Server" rule in the Windows firewall.
+
+On the phone: Home → **SSH**. Pick a paired PC (through DiShus: no IP, works away from home) and
+type the PC's username and password. On Windows that is the account password, not the PIN.
+**Remember on this phone** keeps the login, encrypted with a key that stays in the Android Keystore.
+"Other computer" connects to an address you type instead, without DiShus in between. The first time
+it shows that computer's key and asks; if the key is a different one later, it warns you.
 
 When the session runs through a paired PC, **SPLIT** puts the PC's screen on top and the terminal
 under it (side by side in landscape). In the split, **KEYS** shows or hides the keyboard,
 **FULL** is the terminal alone, **HIDE** is the screen alone (the `>_` button brings the terminal
 back) and ✕ closes SSH. The session ends when you close it, lock the app or go to the home screen.
 
-The PC needs an SSH server:
-
-- **Linux:** install and start it, for example `sudo systemctl enable --now sshd` (package
-  `openssh-server`). DiShus connects to it on `127.0.0.1`, so the firewall doesn't matter for
-  the DiShus route.
-- **Windows:** the installer offers to turn on Windows' OpenSSH Server (answer `y`). Log in with
-  the Windows account password, not the PIN.
+`dishus kill`, `dishus revoke` and an expired pairing close the terminal at once. A program you left
+running on the PC in the background (`nohup`, `tmux`) goes on, as with any SSH.
 
 Limits: on Windows a program started over SSH runs outside your desktop, so a window won't appear
-on the PC's screen. With a typed address the server's host key is not checked; through DiShus the
-PC's identity is already proven by the connection.
+on the PC's screen.
 
 ## Pairing and expiry
 
@@ -115,7 +125,6 @@ disable_relays = false        # true = direct connections only
 expiry_days = 180             # pairing lifetime, 1 to 180
 pairing_ttl_secs = 60         # pairing code lifetime, 10 to 60
 udp_port = 0                  # 0 = random
-ssh_port = 22                 # the PC's SSH server that the phone's SSH mode connects to
 
 [video]
 encoder = "auto"              # Linux: auto, nvenc, vaapi, vaapi-lp, x264, openh264
@@ -126,6 +135,10 @@ show_cursor = true
 [files]
 enabled = true                # false = refuse files from the phone
 max_file_mb = 2048            # largest file accepted from the phone
+
+[ssh]
+enabled = false               # true = paired phones may reach this PC's SSH server
+port = 22                     # where that server listens
 
 [updates]
 check = true                  # false = never ask GitHub for new releases
