@@ -62,10 +62,10 @@ fun UpdateScreen(app: DishusApp, o: UpdateOffer, onClose: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium, color = P.secondary,
                 modifier = Modifier.padding(start = 4.dp, bottom = 16.dp),
             )
-            Section("What's new") {
+            Section("What's new", plain = true) {
                 Text(
                     o.notes.ifBlank { "No notes for this release." },
-                    style = MaterialTheme.typography.bodyMedium, color = P.label, modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = P.secondary, modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
             when (val s = state) {
@@ -73,7 +73,7 @@ fun UpdateScreen(app: DishusApp, o: UpdateOffer, onClose: () -> Unit) {
                     val f = if (s.total > 0) s.done.toFloat() / s.total else 0f
                     Text("Downloading ${s.done shr 20} of ${s.total shr 20} MB", color = P.secondary, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth(), color = P.label, trackColor = P.thumb, drawStopIndicator = {})
                 }
                 Updates.State.Verifying -> Text("Checking the download…", color = P.secondary)
                 Updates.State.Installing -> {

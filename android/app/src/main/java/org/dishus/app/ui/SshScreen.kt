@@ -11,7 +11,6 @@ import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,6 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,7 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -37,7 +39,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -223,136 +224,81 @@ fun SshScreen(app: DishusApp, link: SshLink, onSplit: (() -> Unit)?, onExit: () 
     val connecting = status == "connecting…"
     val canConnect = !connecting && (pc != null || host.isNotBlank()) && user.isNotBlank()
     val target = pc?.name ?: host.trim()
-    val fieldShape = RoundedCornerShape(12.dp)
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = Accent, unfocusedBorderColor = KeyBgPressed,
-        focusedLabelColor = Accent, cursorColor = Accent,
-        unfocusedLabelColor = Color(0xFFC9D1D9), unfocusedPlaceholderColor = Color(0xFF6B7682),
-        focusedSupportingTextColor = Color(0xFF9AA4AE), unfocusedSupportingTextColor = Color(0xFF9AA4AE),
-    )
-    val mono = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace)
 
     val t = link.term
     if (t != null) {
         TermuxTerminal(t, link.label, onClose = { link.close() }, onSplit = onSplit)
         return
     }
-    run {
-        Column(
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()
-                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { link.close(); onExit() }) { Text("←", Modifier.semantics { contentDescription = "Back" }, fontSize = 22.sp, color = MaterialTheme.colorScheme.onBackground) }
-                Text("SSH", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-            }
-            // Live preview of the command being built.
-            Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black)
-                    .border(1.dp, KeyBg, RoundedCornerShape(14.dp)).padding(horizontal = 16.dp, vertical = 18.dp),
-            ) {
-                val ready = canConnect || connecting
-                Text(
-                    buildAnnotatedString {
-                        withStyle(SpanStyle(color = Accent)) { append("~ $ ") }
-                        append("ssh ")
-                        withStyle(SpanStyle(color = if (ready) Color(0xFFE6EBEF) else Color(0xFF5C6670))) {
-                            append("${user.ifBlank { "user" }}@${target.ifBlank { "host" }}")
-                            if (pc == null && port.isNotBlank() && port != "22") append(" -p $port")
-                        }
-                        withStyle(SpanStyle(color = Accent)) { append(" ▌") }
-                        if (pc != null) withStyle(SpanStyle(color = Color(0xFF5C6670))) { append("\n# via DiShus, no IP needed") }
-                    },
-                    color = Color(0xFFE6EBEF), fontFamily = FontFamily.Monospace, fontSize = 15.sp,
-                )
-            }
-            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (pcs.isNotEmpty()) {
-                        Text("Computer", color = Color(0xFFC9D1D9), style = MaterialTheme.typography.labelLarge)
-                        for (p in pcs) PcChoice(p.name, "Paired · works anywhere", p.id == pcId) { pcId = p.id }
-                        PcChoice("Other computer", "Type its address", pcId.isEmpty()) { pcId = "" }
-                    }
-                    if (pc == null) OutlinedTextField(
-                        host, { host = it }, label = { Text("Computer address (IP or name)") }, placeholder = { Text("192.168.1.20") },
-                        supportingText = { Text("Linux: hostname -I · Windows: ipconfig") },
-                        singleLine = true, shape = fieldShape, colors = fieldColors, textStyle = mono,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedTextField(
-                            user, { user = it }, label = { Text("Username") }, placeholder = { Text("login name on that PC") }, singleLine = true,
-                            shape = fieldShape, colors = fieldColors, textStyle = mono,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (pc == null) OutlinedTextField(
-                            port, { v -> port = v.filter { it.isDigit() }.take(5) }, label = { Text("Port") }, placeholder = { Text("22") }, singleLine = true,
-                            shape = fieldShape, colors = fieldColors, textStyle = mono,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                            modifier = Modifier.width(96.dp),
-                        )
-                    }
-                    OutlinedTextField(
-                        pass, { pass = it }, label = { Text("Password") },
-                        supportingText = { Text("The password you use to log in to that computer") }, singleLine = true,
-                        shape = fieldShape, colors = fieldColors,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { if (canConnect) connect() }),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (pc != null) Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { keepLogin = !keepLogin },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(keepLogin, { keepLogin = it }, colors = CheckboxDefaults.colors(checkedColor = Accent))
-                        Text("Remember on this phone", color = Color(0xFFC9D1D9))
-                    }
-                    Button(
-                        enabled = canConnect,
-                        onClick = { connect() }, shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                    ) {
-                        if (connecting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                        else Text("Connect", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    }
+    Column(
+        Modifier.fillMaxSize().background(P.bg).safeDrawingPadding().padding(horizontal = 20.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        ScreenTop("SSH", brand = false) { QuietButton("Close") { link.close(); onExit() } }
+        // Live preview of the command being built.
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = P.secondary)) { append("$ ") }
+                append("ssh ")
+                withStyle(SpanStyle(color = if (canConnect || connecting) P.label else P.secondary)) {
+                    append("${user.ifBlank { "user" }}@${target.ifBlank { "host" }}")
+                    if (pc == null && port.isNotBlank() && port != "22") append(" -p $port")
                 }
+                append(" ▌")
+            },
+            color = P.label, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(start = 4.dp, bottom = 32.dp),
+        )
+        if (pcs.isNotEmpty()) Section("Computer") {
+            for (p in pcs) {
+                PcChoice(p.name, "Paired · works anywhere", p.id == pcId) { pcId = p.id }
+                RowDivider()
             }
-            if (status.isNotEmpty() && !connecting) {
-                Surface(shape = RoundedCornerShape(12.dp), color = Color(0x33FF8A80)) {
-                    Text(status, color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth().padding(12.dp))
-                }
+            PcChoice("Other computer", "Type its address", pcId.isEmpty()) { pcId = "" }
+        }
+        if (pc == null) Section("Address", footer = "To find it: hostname -I on Linux, ipconfig on Windows.") {
+            Row {
+                InputRow(
+                    host, "IP or name", Modifier.weight(1f), mono = true,
+                    keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                ) { host = it }
+                InputRow(
+                    port, "Port", Modifier.width(96.dp), mono = true,
+                    keyboard = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                ) { v -> port = v.filter { it.isDigit() }.take(5) }
             }
         }
+        Section("Login", footer = "The one you use on that computer.") {
+            InputRow(user, "Username", mono = true, keyboard = KeyboardOptions(imeAction = ImeAction.Next)) { user = it }
+            RowDivider()
+            InputRow(
+                pass, "Password", password = true,
+                keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+                actions = KeyboardActions(onGo = { if (canConnect) connect() }),
+            ) { pass = it }
+            if (pc != null) {
+                RowDivider()
+                SwitchRow("Remember on this phone", keepLogin) { keepLogin = it }
+            }
+        }
+        if (status.isNotEmpty() && !connecting) {
+            Text(
+                status, color = P.accent, style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 16.dp),
+            )
+        }
+        PrimaryButton(if (connecting) "Connecting…" else "Connect", enabled = canConnect) { connect() }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
-private val KeyboardBg = Color(0xFF0B0E11)
-
-// The terminal screen's colours, taken from the app's palette (it replaced the old Accent/Key* constants).
-private val Accent get() = Mono.accent
-private val KeyBg get() = Mono.key
-private val KeyBgPressed get() = Mono.keyPressed
-private val KeySticky get() = Mono.accent.copy(alpha = 0.35f)
-
+/** One computer of the list; a check marks the chosen one. */
 @Composable
 private fun PcChoice(name: String, hint: String, selected: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
-    Row(
-        Modifier.fillMaxWidth().clip(shape).background(if (selected) KeySticky else KeyBg)
-            .border(1.dp, if (selected) Accent else KeyBg, shape).clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(name, color = Color(0xFFE6EBEF), fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(hint, color = Color(0xFF9AA4AE), fontSize = 12.sp)
-        }
-        if (selected) Text("✓", color = Accent, fontWeight = FontWeight.Bold)
-    }
+    ListRow(
+        name, Modifier.semantics { this.selected = selected }, subtitle = hint, onClick = onClick,
+        trailing = if (selected) ({ Icon(Icons.Filled.Check, null, tint = P.label, modifier = Modifier.padding(end = 12.dp)) }) else null,
+    )
 }
 
 /** JSch's messages ("Auth fail", "timeout: socket is not established") in plain words. */
@@ -449,12 +395,12 @@ internal fun TermuxTerminal(
         else modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().imePadding(),
     ) {
         Row(
-            Modifier.fillMaxWidth().background(KeyboardBg).padding(start = 14.dp, end = 4.dp).height(36.dp),
+            Modifier.fillMaxWidth().background(P.row).padding(start = 14.dp, end = 4.dp).height(if (split) 40.dp else 48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (running) Accent else Color(0xFFFFB74D)))
+            Box(Modifier.size(7.dp).clip(CircleShape).background(if (running) P.label else P.accent))
             Text(
-                if (running) label else "$label · disconnected", color = Color(0xFFC9D1D9),
+                if (running) label else "$label · disconnected", color = P.label,
                 fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 10.dp).weight(1f),
@@ -463,9 +409,7 @@ internal fun TermuxTerminal(
             if (!split && onSplit != null) HeaderAction("SPLIT") { onSplit() }
             if (split && onFull != null) HeaderAction("FULL") { onFull() }
             if (split && onHide != null) HeaderAction("HIDE") { onHide() }
-            TextButton(onClick = onClose, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Text("✕", Modifier.semantics { contentDescription = "Close SSH" }, color = Color(0xFF8A949E))
-            }
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close SSH", tint = P.secondary, modifier = Modifier.size(20.dp)) }
         }
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 4.dp),
@@ -502,14 +446,14 @@ internal fun TermuxTerminal(
             },
         )
         // Extra keys styled like the app's PC keyboard. A bit flatter in the split, where room is short.
-        if (keys) Column(Modifier.fillMaxWidth().background(KeyboardBg).padding(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (keys) Column(Modifier.fillMaxWidth().background(P.keyboardBg).padding(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             for (row in EXTRA_KEYS) {
                 Row(Modifier.fillMaxWidth().height(if (split) 34.dp else 40.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     for (k in row) {
                         val on = (k == "CTRL" && ctrl) || (k == "ALT" && alt)
                         Box(
-                            Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(6.dp))
-                                .background(if (on) KeySticky else KeyBg)
+                            Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(7.dp))
+                                .background(if (on) P.label else P.key)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     val v = view ?: return@clickable
@@ -529,9 +473,9 @@ internal fun TermuxTerminal(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                k, color = if (on) Accent else Color(0xFFE6EBEF),
+                                k, color = if (on) Color.Black else P.keyLabel,
                                 fontSize = if (k.length > 2) 12.sp else 16.sp,
-                                fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = FontWeight.Normal,
                                 fontFamily = FontFamily.Monospace,
                             )
                         }
@@ -547,8 +491,8 @@ internal fun TermuxTerminal(
 private fun HeaderAction(text: String, on: Boolean = false, onClick: () -> Unit) {
     Box(Modifier.fillMaxHeight().clickable(onClick = onClick).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
         Text(
-            text, color = if (on) Accent else Color(0xFF8A949E),
-            fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+            text, color = if (on) P.label else P.secondary,
+            fontFamily = FontFamily.Monospace, fontSize = 12.sp,
         )
     }
 }

@@ -19,16 +19,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -49,8 +48,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -150,9 +151,9 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit, onSsh: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize().background(P.bg).safeDrawingPadding().padding(horizontal = 20.dp)) {
         item {
             ScreenTop(if (firstRun) "" else "Your PCs") {
-                TextButton(onClick = onSsh) { Text("SSH", color = P.secondary) }
-                IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Filled.Settings, "Settings", tint = P.secondary) }
-                IconButton(onClick = { app.lockNow() }) { Icon(Icons.Filled.Lock, "Lock the app", tint = P.secondary) }
+                IconButton(onClick = onSsh) { Icon(Terminal, "SSH", tint = P.secondary) }
+                IconButton(onClick = { settingsOpen = true }) { Icon(Icons.Outlined.Settings, "Settings", tint = P.secondary) }
+                IconButton(onClick = { app.lockNow() }) { Icon(Icons.Outlined.Lock, "Lock the app", tint = P.secondary) }
             }
         }
         update?.let { o -> item { UpdateRow(o) { updateOpen = true } } }
@@ -160,27 +161,32 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit, onSsh: () -> Unit) {
             // First run: one thing to do.
             item {
                 Column(
-                    // At least most of the screen, more when the text needs it (landscape, large fonts).
-                    Modifier.heightIn(min = (LocalConfiguration.current.screenHeightDp * 0.65f).dp)
-                        .fillMaxWidth().padding(horizontal = 8.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    // The rest of the screen, more when the text needs it (landscape, large fonts).
+                    Modifier.heightIn(min = (LocalConfiguration.current.screenHeightDp - 150).dp).fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Logo(64.dp)
-                    Spacer(Modifier.height(24.dp))
-                    Text("Pair your first PC", style = MaterialTheme.typography.headlineSmall, color = P.label, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "Run dishus pair on the PC, then scan the code it shows.",
-                        style = MaterialTheme.typography.bodyMedium, color = P.secondary, textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(32.dp))
-                    PrimaryButton(if (pairing) "Pairing…" else "Scan the code", enabled = !pairing) { scan() }
-                    Spacer(Modifier.height(4.dp))
-                    QuietButton("Paste a link instead", color = P.secondary) { pasteOpen = true }
-                    pairError?.let {
-                        Spacer(Modifier.height(12.dp))
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = P.accent, textAlign = TextAlign.Center)
+                    Column(Modifier.padding(top = 48.dp, bottom = 32.dp)) {
+                        SetupSteps(2)
+                        Spacer(Modifier.height(24.dp))
+                        Text("Pair your\nfirst PC", style = MaterialTheme.typography.headlineLarge, color = P.label)
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            buildAnnotatedString {
+                                append("Run ")
+                                withStyle(SpanStyle(color = P.label, fontFamily = FontFamily.Monospace)) { append("dishus pair") }
+                                append(" on the PC, then scan the code it shows.")
+                            },
+                            style = MaterialTheme.typography.bodyLarge, color = P.secondary,
+                        )
+                    }
+                    // Low on the screen, where the thumb is.
+                    Column {
+                        pairError?.let {
+                            Text(it, style = MaterialTheme.typography.bodyMedium, color = P.accent, modifier = Modifier.padding(bottom = 16.dp))
+                        }
+                        PrimaryButton(if (pairing) "Pairing…" else "Scan the code", enabled = !pairing) { scan() }
+                        Spacer(Modifier.height(4.dp))
+                        QuietButton("Paste a link instead", Modifier.fillMaxWidth(), color = P.secondary) { pasteOpen = true }
                     }
                 }
             }
@@ -205,6 +211,7 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit, onSsh: () -> Unit) {
                                     else -> null
                                 },
                                 subtitleColor = if (expiresSoon(exp)) P.accent else null,
+                                strong = true,
                                 onClick = { onConnect(pc.id) },
                                 leading = { PcIcon() },
                             ) {
@@ -231,10 +238,9 @@ fun HomeScreen(app: DishusApp, onConnect: (String) -> Unit, onSsh: () -> Unit) {
             }
         }
         item {
-            Section(header = "Add a PC", footer = pairError, footerColor = P.accent) {
-                ListRow(if (pairing) "Pairing…" else "Scan the code", enabled = !pairing, chevron = true, onClick = { scan() })
-                RowDivider()
-                ListRow("Paste a link", enabled = !pairing, chevron = true, onClick = { pasteOpen = true })
+            Section(header = "Add a PC", footer = pairError, footerColor = P.accent, plain = true) {
+                ListRow(if (pairing) "Pairing…" else "Scan the code", enabled = !pairing, onClick = { scan() }, leading = { RowIcon(ScanFrame) })
+                ListRow("Paste a link", enabled = !pairing, onClick = { pasteOpen = true }, leading = { RowIcon(LinkIcon) })
             }
         }
     }
@@ -291,7 +297,7 @@ private fun SliderRow(title: String, value: String, v: Float, range: ClosedFloat
             Text(title, style = MaterialTheme.typography.bodyLarge, color = P.label, modifier = Modifier.weight(1f))
             Text(value, style = MaterialTheme.typography.bodyMedium, color = P.secondary)
         }
-        Slider(v, onChange, valueRange = range)
+        DishusSlider(v, range = range, onChange = onChange)
     }
 }
 

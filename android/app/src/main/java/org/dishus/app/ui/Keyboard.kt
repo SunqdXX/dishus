@@ -136,7 +136,7 @@ private fun KeyLabel(label: String, locked: Boolean, isMod: Boolean) {
             label,
             color = if (locked) Color.Black else P.keyLabel,
             fontSize = with(density) { px.toSp() },
-            fontWeight = if (isMod) FontWeight.Medium else FontWeight.Normal,
+            fontWeight = if (isMod) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             softWrap = false,
         )

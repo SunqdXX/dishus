@@ -29,10 +29,8 @@ import org.dishus.app.R
 @Immutable
 data class Palette(
     val bg: Color,
-    /** Cards and rows on the black background. */
+    /** Cards and rows: lighter than the background, so they need no border. */
     val row: Color,
-    /** Hairline around cards. */
-    val border: Color,
     val label: Color,
     val secondary: Color,
     /** Chevrons and disabled text only: too dim (2.9:1) for anything that must be read. */
@@ -57,14 +55,13 @@ data class Palette(
 
 val Mono = Palette(
     bg = Color(0xFF000000),
-    row = Color(0xFF111111),
-    border = Color(0x17FFFFFF),
+    row = Color(0xFF151515),
     label = Color(0xFFF2F1EC),
     secondary = Color(0xFF908E89),
     tertiary = Color(0xFF5C5A56),
-    separator = Color(0xFF222222),
-    fill = Color(0xFF1C1C1C),
-    thumb = Color(0xFF363636),
+    separator = Color(0xFF262626),
+    fill = Color(0xFF212121),
+    thumb = Color(0xFF3D3D3D),
     accent = Color(0xFFD27A5E),
     glass = Color(0xB30B0B0B),
     glassBorder = Color(0x26FFFFFF),
@@ -93,8 +90,9 @@ val Geist = FontFamily(
 private fun style(size: Int, weight: FontWeight, line: Int, track: Double = 0.0) =
     TextStyle(fontFamily = Geist, fontSize = size.sp, fontWeight = weight, lineHeight = line.sp, letterSpacing = track.em)
 
+// Two weights only: SemiBold for titles and buttons, Normal for the rest.
 private val Type = Typography(
-    headlineLarge = style(34, FontWeight.SemiBold, 40, -0.03),
+    headlineLarge = style(40, FontWeight.SemiBold, 44, -0.035),
     headlineSmall = style(24, FontWeight.SemiBold, 30, -0.02),
     titleLarge = style(20, FontWeight.SemiBold, 26, -0.01),
     titleMedium = style(17, FontWeight.SemiBold, 22, -0.01),
@@ -102,9 +100,9 @@ private val Type = Typography(
     bodyLarge = style(17, FontWeight.Normal, 22, -0.01),
     bodyMedium = style(15, FontWeight.Normal, 20),
     bodySmall = style(13, FontWeight.Normal, 18),
-    labelLarge = style(16, FontWeight.Medium, 20),
-    labelMedium = style(13, FontWeight.Medium, 18),
-    labelSmall = style(12, FontWeight.Medium, 16, 0.02),
+    labelLarge = style(16, FontWeight.SemiBold, 20),
+    labelMedium = style(13, FontWeight.SemiBold, 18),
+    labelSmall = style(12, FontWeight.Normal, 16, 0.02),
     displayLarge = style(57, FontWeight.Normal, 64),
     displayMedium = style(45, FontWeight.Normal, 52),
     displaySmall = style(36, FontWeight.Normal, 44),

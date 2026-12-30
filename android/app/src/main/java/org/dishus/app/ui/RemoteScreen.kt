@@ -38,14 +38,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.shape.CircleShape
@@ -175,15 +174,12 @@ fun RemoteScreen(
                 }
                 if (onShowTerminal != null) {
                     // An SSH session is open: bring its terminal back under the screen.
-                    IconButton(
-                        onClick = onShowTerminal,
-                        modifier = Modifier.semantics { contentDescription = "Show the SSH terminal" },
-                    ) {
-                        Text(">_", color = P.label, style = MaterialTheme.typography.labelMedium)
+                    IconButton(onClick = onShowTerminal) {
+                        Icon(Terminal, "Show the SSH terminal", tint = P.label, modifier = Modifier.size(20.dp))
                     }
                 }
                 IconButton(onClick = { sheet = true }) {
-                    Icon(Icons.Filled.Settings, "Stream settings", tint = P.label, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.Settings, "Stream settings", tint = P.label, modifier = Modifier.size(20.dp))
                 }
             }
             if (!ui.connected) {
@@ -347,9 +343,9 @@ private fun QuickSettings(
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color(0xFF0A0A0A), scrimColor = Color(0x99000000)) {
         Column(Modifier.padding(horizontal = 20.dp).navigationBarsPadding().padding(bottom = 12.dp).verticalScroll(rememberScrollState())) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Stream", style = MaterialTheme.typography.headlineSmall, color = P.label)
+                    Text("Stream", style = MaterialTheme.typography.headlineLarge, color = P.label)
                     // One line of state: path, round trip, picture size and encoder.
                     val kind = ui.path.substringBefore(" ·").replaceFirstChar { it.uppercase() }
                     Text(
@@ -397,26 +393,9 @@ private fun QuickSettings(
                         var vol by remember { mutableStateOf(app.prefs.audioVolume) }
                         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(SoundOff, "Quieter", tint = P.tertiary, modifier = Modifier.size(18.dp))
-                            Slider(value = vol, onValueChange = { vol = it; c.setVolume(it) }, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                            DishusSlider(vol, modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) { vol = it; c.setVolume(it) }
                             Icon(SoundOn, "Louder", tint = P.tertiary, modifier = Modifier.size(18.dp))
                         }
-                    }
-                }
-            }
-            val soon = expiresSoon(ui.expiresAt)
-            Section(
-                footer = if (ui.connected) null else "Connect to renew.",
-            ) {
-                // title and expiry on one line, the two choices under it: fits large font sizes
-                ListRow(
-                    "Renew pairing", subtitle = expiryText(ui.expiresAt).replaceFirstChar { it.uppercase() },
-                    subtitleColor = if (soon) P.accent else null,
-                )
-                if (ui.connected) {
-                    Row(Modifier.padding(start = 10.dp, end = 16.dp, bottom = 8.dp)) {
-                        PillButton("30 days") { c.renew(30) }
-                        Spacer(Modifier.width(8.dp))
-                        PillButton("6 months") { c.renew(180) }
                     }
                 }
             }
@@ -436,6 +415,23 @@ private fun QuickSettings(
                 if (kept.isNotEmpty()) {
                     RowDivider()
                     ListRow("Not in the gallery yet", value = "${kept.size}", chevron = true, onClick = { onDismiss(); c.showCaptures(kept) })
+                }
+            }
+            val soon = expiresSoon(ui.expiresAt)
+            Section(
+                footer = if (ui.connected) null else "Connect to renew.",
+            ) {
+                // title and expiry on one line, the two choices under it: fits large font sizes
+                ListRow(
+                    "Renew pairing", subtitle = expiryText(ui.expiresAt).replaceFirstChar { it.uppercase() },
+                    subtitleColor = if (soon) P.accent else null,
+                )
+                if (ui.connected) {
+                    Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+                        PillButton("30 days") { c.renew(30) }
+                        Spacer(Modifier.width(8.dp))
+                        PillButton("6 months") { c.renew(180) }
+                    }
                 }
             }
             Section {

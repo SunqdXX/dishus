@@ -4,11 +4,13 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
@@ -18,12 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,11 +28,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -98,16 +93,13 @@ fun LockScreen(app: DishusApp, activity: FragmentActivity) {
         Modifier.fillMaxSize().background(P.bg).safeDrawingPadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 28.dp),
         verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Logo(72.dp)
-        Spacer(Modifier.height(18.dp))
-        Wordmark(20)
-        Spacer(Modifier.height(40.dp))
+        // The drawing has a margin of 1/12 of its size: pull it onto the text's edge.
+        Box(Modifier.offset(x = (-5).dp)) { Logo(64.dp) }
+        Spacer(Modifier.height(28.dp))
         if (offerBiometric) {
             Text(
-                "Unlock with your fingerprint too?", style = MaterialTheme.typography.headlineSmall,
-                color = P.label, textAlign = TextAlign.Center,
+                "Unlock with your fingerprint too?", style = MaterialTheme.typography.headlineLarge, color = P.label,
             )
             Spacer(Modifier.height(32.dp))
             PrimaryButton("Turn on") {
@@ -116,41 +108,34 @@ fun LockScreen(app: DishusApp, activity: FragmentActivity) {
                     app.vault.biometricStore(c, pw); pw = ""; pw2 = ""; app.markUnlocked()
                 }
             }
-            QuietButton("Not now", color = P.secondary) { pw = ""; pw2 = ""; app.markUnlocked() }
+            QuietButton("Not now", Modifier.fillMaxWidth(), color = P.secondary) { pw = ""; pw2 = ""; app.markUnlocked() }
             return@Column
         }
-        Text(
-            if (creating) "Choose a password. It locks this phone's key, and it can't be recovered."
-            else "Enter your password",
-            style = MaterialTheme.typography.bodyMedium, color = P.secondary, textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(28.dp))
-        val fieldColors = TextFieldDefaults.colors(
-            focusedContainerColor = P.row, unfocusedContainerColor = P.row, disabledContainerColor = P.row,
-            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-        )
+        if (creating) {
+            SetupSteps(1)
+            Spacer(Modifier.height(24.dp))
+            Text("Choose a password", style = MaterialTheme.typography.headlineLarge, color = P.label)
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "It locks this phone's key, and it can't be recovered.",
+                style = MaterialTheme.typography.bodyLarge, color = P.secondary,
+            )
+        } else {
+            Wordmark(28)
+        }
+        Spacer(Modifier.height(32.dp))
         fun passwordKeys(action: ImeAction) =
             KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = action)
         val ready = !busy && pw.length >= 8 && (!creating || pw == pw2)
         val submit = KeyboardActions(onDone = { if (ready) finishUnlock(pw) })
-        Column(
-            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(P.row)
-                .border(0.5.dp, P.border, MaterialTheme.shapes.medium),
-        ) {
-            TextField(
-                value = pw, onValueChange = { pw = it }, placeholder = { Text("Password", color = P.secondary) },
-                singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = passwordKeys(if (creating) ImeAction.Next else ImeAction.Done), keyboardActions = submit,
-                colors = fieldColors, modifier = Modifier.fillMaxWidth(),
-            )
+        Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(P.row)) {
+            InputRow(
+                pw, "Password", password = true,
+                keyboard = passwordKeys(if (creating) ImeAction.Next else ImeAction.Done), actions = submit,
+            ) { pw = it }
             if (creating) {
                 RowDivider()
-                TextField(
-                    value = pw2, onValueChange = { pw2 = it }, placeholder = { Text("Repeat password", color = P.secondary) },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = passwordKeys(ImeAction.Done), keyboardActions = submit,
-                    colors = fieldColors, modifier = Modifier.fillMaxWidth(),
-                )
+                InputRow(pw2, "Repeat password", password = true, keyboard = passwordKeys(ImeAction.Done), actions = submit) { pw2 = it }
             }
         }
         val hint = when {
@@ -171,7 +156,7 @@ fun LockScreen(app: DishusApp, activity: FragmentActivity) {
         ) { finishUnlock(pw) }
         if (!creating && app.vault.biometricEnabled()) {
             Spacer(Modifier.height(4.dp))
-            QuietButton("Use fingerprint", color = P.secondary) { biometricUnlock() }
+            QuietButton("Use fingerprint", Modifier.fillMaxWidth(), color = P.secondary) { biometricUnlock() }
         }
     }
 }

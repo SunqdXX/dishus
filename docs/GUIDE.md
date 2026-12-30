@@ -63,7 +63,7 @@ DiShus reaches the SSH server on `127.0.0.1`, so it doesn't need an open port 22
 that port when it installs the server; if you only use SSH through DiShus, turn off the "OpenSSH
 SSH Server" rule in the Windows firewall.
 
-On the phone: Home → **SSH**. Pick a paired PC (through DiShus: no IP, works away from home) and
+On the phone: Home → the `>_` icon (SSH). Pick a paired PC (through DiShus: no IP, works away from home) and
 type the PC's username and password. On Windows that is the account password, not the PIN.
 **Remember on this phone** keeps the login, encrypted with a key that stays in the Android Keystore.
 "Other computer" connects to an address you type instead, without DiShus in between. The first time
