@@ -15,8 +15,8 @@ android {
         minSdk = 28
         targetSdk = 35
         // -Pdishus.versionCode / -Pdishus.versionName: test builds only. versionCode 9 was one.
-        versionCode = (project.findProperty("dishus.versionCode") as String?)?.toInt() ?: 10
-        versionName = (project.findProperty("dishus.versionName") as String?) ?: "1.31"
+        versionCode = (project.findProperty("dishus.versionCode") as String?)?.toInt() ?: 11
+        versionName = (project.findProperty("dishus.versionName") as String?) ?: "1.69"
         // -Pdishus.updateUrl: test builds only, a local fake release list (plain http through
         // adb reverse). Empty in real builds: GitHub over https, cleartext off.
         val updateUrl = (project.findProperty("dishus.updateUrl") as String?) ?: ""
