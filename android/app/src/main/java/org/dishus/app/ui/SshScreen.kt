@@ -70,9 +70,10 @@ import uniffi.dishus_core.SshTunnel
 private const val TAG = "DishusSsh"
 
 /** The shell of an already logged-in SSH session, fed to Termux's emulator (xterm-256color). */
-private class ChannelTransport(val session: Session, val onClose: () -> Unit) : TerminalSession.Transport {
+internal class ChannelTransport(val session: Session, val onClose: () -> Unit) : TerminalSession.Transport {
     @Volatile private var channel: ChannelShell? = null
-    private val io = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    // Discards: the terminal can still be resized after the session has ended (the keyboard hiding).
+    private val io = java.util.concurrent.ScheduledThreadPoolExecutor(1, java.util.concurrent.ThreadPoolExecutor.DiscardPolicy())
     private var pending: java.util.concurrent.ScheduledFuture<*>? = null
     @Volatile private var sentSize = 0 to 0
 
