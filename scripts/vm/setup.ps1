@@ -29,6 +29,8 @@ New-NetFirewallRule -Name dishus-vm-ssh -DisplayName 'SSH (DiShus test VM)' -Dir
     -Protocol TCP -LocalPort 22 -Action Allow -Profile Any | Out-Null
 Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private
 
+# Windows expires passwords after 42 days, and an expired one stops the automatic login.
+Set-LocalUser -Name dishus -PasswordNeverExpires $true
 # Never sleep, blank or lock: the desktop session must stay alive for capture tests.
 powercfg /change standby-timeout-ac 0
 powercfg /change monitor-timeout-ac 0

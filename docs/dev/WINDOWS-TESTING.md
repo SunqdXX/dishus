@@ -45,6 +45,9 @@ standard (non-admin) user, with the same PC id after a restart. PC sound works (
   `C:\dishus\run-<time>.log`, one file per run, and `vm-run.sh` prints the name.
 - **Snapshot:** "clean" is the freshly installed Windows, before any DiShus. `vm-reset.sh` goes
   back to it in about a minute.
+  A snapshot older than 42 days from before 2026-12-30 stops at the login screen, because the
+  password has expired. After each reset, run
+  `scripts/vm-ssh.sh 'Set-LocalUser -Name dishus -PasswordNeverExpires $true; Restart-Computer -Force'`.
 
 ## Setting it up (once)
 
