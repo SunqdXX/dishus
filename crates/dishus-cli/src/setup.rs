@@ -129,7 +129,9 @@ fn install() -> Result<PathBuf> {
 
 /// Wait for the daemon to answer and report what it found.
 async fn wait_ready() -> Result<()> {
-    let until = Instant::now() + Duration::from_secs(20);
+    // The first start took over a minute on a slow disk (Windows scans the new files first).
+    println!("  … starting DiShus (the first time can take a minute)");
+    let until = Instant::now() + Duration::from_secs(90);
     loop {
         match call(IpcRequest::Status, Duration::from_secs(3)).await {
             Ok(IpcResponse::Status(s)) => {
