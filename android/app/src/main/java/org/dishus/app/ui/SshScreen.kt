@@ -72,6 +72,8 @@ private const val TAG = "DishusSsh"
 /** The shell of an already logged-in SSH session, fed to Termux's emulator (xterm-256color). */
 internal class ChannelTransport(val session: Session, val onClose: () -> Unit) : TerminalSession.Transport {
     @Volatile private var channel: ChannelShell? = null
+    private lateinit var input: InputStream
+    private lateinit var output: OutputStream
     // Discards: the terminal can still be resized after the session has ended (the keyboard hiding).
     private val io = java.util.concurrent.ScheduledThreadPoolExecutor(1, java.util.concurrent.ThreadPoolExecutor.DiscardPolicy())
     private var pending: java.util.concurrent.ScheduledFuture<*>? = null
@@ -81,14 +83,18 @@ internal class ChannelTransport(val session: Session, val onClose: () -> Unit) :
         val ch = session.openChannel("shell") as ChannelShell
         ch.setPtyType("xterm-256color")
         ch.setPtySize(columns, rows, 0, 0)
+        // Before connect(): JSch silently drops what arrives while there is no stream to put it in,
+        // so the first prompt of a fast server was lost.
+        input = ch.inputStream
+        output = ch.outputStream
         channel = ch
         sentSize = columns to rows
         Log.d(TAG, "shell open ${columns}x$rows")
         ch.connect(15_000)
     }
 
-    override fun getInputStream(): InputStream = channel!!.inputStream
-    override fun getOutputStream(): OutputStream = channel!!.outputStream
+    override fun getInputStream(): InputStream = input
+    override fun getOutputStream(): OutputStream = output
     // Termux calls this on the main thread, many times while the keyboard animates. Writing to the
     // socket from there broke a packet and Windows' sshd dropped us ("incomplete message"), so
     // send only the final size, from a background thread.
