@@ -14,10 +14,9 @@ android {
         applicationId = "org.dishus.app"
         minSdk = 28
         targetSdk = 35
-        // -Pdishus.versionCode / -Pdishus.versionName: test builds only. Test builds of 1.31 used
-        // versionCode 9, so the real 1.31 must use versionCode 10 or higher.
-        versionCode = (project.findProperty("dishus.versionCode") as String?)?.toInt() ?: 8
-        versionName = (project.findProperty("dishus.versionName") as String?) ?: "0.69"
+        // -Pdishus.versionCode / -Pdishus.versionName: test builds only. versionCode 9 was one.
+        versionCode = (project.findProperty("dishus.versionCode") as String?)?.toInt() ?: 10
+        versionName = (project.findProperty("dishus.versionName") as String?) ?: "1.31"
         // -Pdishus.updateUrl: test builds only, a local fake release list (plain http through
         // adb reverse). Empty in real builds: GitHub over https, cleartext off.
         val updateUrl = (project.findProperty("dishus.updateUrl") as String?) ?: ""
